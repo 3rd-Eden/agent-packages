@@ -1,7 +1,12 @@
-/** @file Query the installed npm client with its registry, credentials and cache. */
+/** @file Search with the npm CLI and read release data with the npm registry client. */
 /** @import { ProviderContext } from '../../../index.js' */
 
 import { execFile } from 'node:child_process';
+import { redactLog } from '@npmcli/redact';
+import Config from '@npmcli/config';
+import settings from '@npmcli/config/lib/definitions/index.js';
+import registry from 'npm-registry-fetch';
+import { dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { promisify } from 'node:util';
 
@@ -18,10 +23,11 @@ import { promisify } from 'node:util';
 /**
  * @typedef {object} Manifest
  * @property {string} name - Published package name.
- * @property {string} version - Exact version returned by npm view.
+ * @property {string} version - Exact version from the registry.
  * @property {string} [description] - Published description.
  * @property {string[]} [keywords] - Release tags.
- * @property {string[]} [maintainers] - Maintainer identities from npm view.
+ * @property {{ username: string }[]} [maintainers] - Registry maintainers.
+ * @property {{ node?: string }} [engines] - Runtime requirements.
  * @property {string} [readme] - Registry documentation for the package.
  * @property {boolean | string} [deprecated] - Deprecation marker or message.
  * @property {string | { url: string, directory?: string }} [repository] - Published source location.
@@ -33,15 +39,13 @@ const run = promisify(execFile);
 /**
  * Run npm outside the project under review. Separate user input from CLI flags.
  *
- * @param {'search' | 'view'} command - Registry operation.
  * @param {string[]} flags - Options controlled by the adapter.
- * @param {string[]} args - Search terms or package and manifest fields.
+ * @param {string} term - Public search term.
  * @param {boolean} offline - Restrict npm to the existing cache.
- * @param {AbortSignal} [signal] - Deadline for optional documentation.
  * @returns {Promise<string>} Raw stdout for the operation's parser.
  */
-async function npm(command, flags, args, offline, signal) {
-  const options = [command, '--json', '--ignore-scripts', '--no-update-notifier', '--fetch-retries=0', '--fetch-timeout=6000'];
+async function npmSearch(flags, term, offline) {
+  const options = ['search', '--json', '--ignore-scripts', '--no-update-notifier', '--fetch-retries=0', '--fetch-timeout=6000'];
   if (offline) options.push('--offline');
   const cli = process.env.npm_execpath;
   let executable = 'npm';
@@ -49,8 +53,8 @@ async function npm(command, flags, args, offline, signal) {
     executable = process.execPath;
     options.unshift(cli);
   }
-  const { stdout } = await run(executable, [...options, ...flags, '--', ...args], {
-    cwd: tmpdir(), signal, timeout: 10000, maxBuffer: 4 * 1024 * 1024,
+  const { stdout } = await run(executable, [...options, ...flags, '--', term], {
+    cwd: tmpdir(), timeout: 10000, maxBuffer: 4 * 1024 * 1024,
   });
   return stdout;
 }
@@ -66,7 +70,7 @@ async function npm(command, flags, args, offline, signal) {
 export async function searchPage(term, { offline, from, limit, warn }) {
   const flags = [`--searchlimit=${limit}`];
   if (from) flags.push(`--searchopts=from=${from}`);
-  const stdout = await npm('search', flags, [term], offline);
+  const stdout = await npmSearch(flags, term, offline);
   try {
     return JSON.parse(stdout);
   } catch (error) {
@@ -87,27 +91,73 @@ export async function searchPage(term, { offline, from, limit, warn }) {
 }
 
 /**
- * Reuse the exact release from a README lookup during verification. Cache only
- * complete replies so inspection can retry without a large or missing README.
+ * @typedef {{
+ *   name: string, versions: Record<string, Manifest>, 'dist-tags'?: { latest?: string },
+ *   time?: { unpublished?: unknown }, readme?: string, maintainers?: Manifest['maintainers']
+ * }} PackageDocument
+ */
+
+/** Store one configuration promise per provider session. */
+const configuration = Symbol('npm configuration');
+
+/** Registry options that npm can apply without setting lifecycle variables. */
+const registryKeys = new Set([
+  'registry', 'scope', 'cache', 'offline', 'prefer-offline', 'prefer-online',
+  'proxy', 'https-proxy', 'noproxy', 'strict-ssl', 'ca', 'cafile', 'cert', 'key',
+  'local-address', 'maxsockets',
+]);
+
+/**
+ * Load user and global npm settings outside the project. Limit flattening to
+ * registry settings so npm lifecycle defaults cannot change the host environment.
+ */
+async function registryOptions() {
+  const cli = process.env.npm_execpath;
+  const npmPath = cli?.endsWith('npm-cli.js') ? resolve(dirname(cli), '..')
+    : resolve(dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm' : '../lib/node_modules/npm');
+  const config = new Config({
+    ...settings, npmPath, cwd: tmpdir(), env: { ...process.env }, argv: [],
+    flatten(data, target) {
+      const network = Object.entries(data).filter(([key]) =>
+        key.startsWith('//') || key.endsWith(':registry') || registryKeys.has(key));
+      settings.flatten(Object.fromEntries(network), target);
+    },
+  });
+  await config.load();
+  return config.flat;
+}
+
+/**
+ * Read the full package document once. Keep only the selected release and
+ * package README so other versions do not stay in memory during ranking.
  *
- * @param {string} name - Package name from npm search.
- * @param {string} version - Published version to inspect.
+ * @param {string} name - Validated package name.
+ * @param {string} version - Exact search version or latest for a workspace.
  * @param {ProviderContext} context - Registry cache and offline policy.
- * @param {AbortSignal} [signal] - Include the package README within this deadline.
- * @returns {Promise<Manifest & { 'engines.node'?: string }>} Selected manifest fields.
- * @throws {Error} If npm returns metadata for a different release.
+ * @param {AbortSignal} [signal] - Optional README deadline.
+ * @returns {Promise<Manifest>} Metadata for the selected release.
  */
 export async function view(name, version, { cache, offline }, signal) {
   const key = 'release:' + name + '@' + version;
   if (cache.has(key)) return /** @type {Manifest} */ (cache.get(key));
-  const fields = ['name', 'version', 'deprecated', 'engines.node', 'repository'];
-  if (version === 'latest') fields.push('description', 'keywords', 'maintainers');
-  if (signal) fields.push('readme');
-  const stdout = await npm('view', [], [`${name}@${version}`, ...fields], offline, signal);
-  const manifest = JSON.parse(stdout);
-  if (manifest.name !== name || (version !== 'latest' && manifest.version !== version)) {
+  if (!cache.has(configuration)) cache.set(configuration, registryOptions());
+  const config = /** @type {Awaited<ReturnType<typeof registryOptions>>} */ (await cache.get(configuration));
+  const options = {
+    ...config, spec: name, headers: { accept: 'application/json' },
+    offline: offline || config.offline, fetchRetries: 0, timeout: 6000, signal,
+  };
+  const doc = /** @type {PackageDocument} */ (await registry.json(name.replace('/', '%2f'), options));
+  const exact = version === 'latest' ? doc['dist-tags']?.latest : version;
+  const pkg = exact && doc.versions?.[exact];
+  if (doc.name !== name || doc.time?.unpublished || !pkg || pkg.name !== name || pkg.version !== exact) {
     throw new Error('Inconsistent package metadata.');
   }
+  const manifest = {
+    name, version: pkg.version, deprecated: pkg.deprecated, engines: pkg.engines,
+    repository: pkg.repository, description: pkg.description, keywords: pkg.keywords,
+    maintainers: doc.maintainers ?? pkg.maintainers,
+    readme: typeof doc.readme === 'string' ? redactLog(doc.readme) : undefined,
+  };
   cache.set(key, manifest);
   return manifest;
 }

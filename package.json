@@ -45,6 +45,8 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/npm-registry-fetch": "^8.0.9",
+    "@types/npmcli__config": "^6.0.4",
     "@types/semver": "^7.8.0",
     "@types/validate-npm-package-name": "^4.0.2",
     "normalize-url": "^10.0.0",
@@ -54,11 +56,14 @@
     "fm-decisions": "0.1.1"
   },
   "dependencies": {
+    "@npmcli/config": "^10.14.1",
+    "@npmcli/redact": "^4.0.0",
     "@octokit/request": "^10.0.19",
     "commander": "^15.1.0",
     "git-url-parse": "^17.0.0",
     "marked": "^18.4.1",
     "minisearch": "^7.2.0",
+    "npm-registry-fetch": "^19.1.1",
     "p-limit": "^7.3.3",
     "semver": "^7.8.6",
     "stemmer": "^2.0.1",

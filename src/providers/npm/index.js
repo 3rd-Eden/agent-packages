@@ -13,7 +13,7 @@ import { inspect } from './inspect.js';
 const pageSize = 250;
 
 /**
- * Convert an npm hit into a candidate with a concrete release for npm view.
+ * Convert an npm hit into a candidate with a concrete registry release.
  *
  * @param {RegistryHit} pkg - Untrusted record from npm search.
  * @returns {Release | undefined} Candidate with owners, or undefined for an invalid release.
@@ -115,10 +115,7 @@ export async function workspaceRelease(name, slug, directory, context, signal) {
   const repo = typeof pkg.repository === 'string' ? { url: pkg.repository } : pkg.repository;
   if (repositoryUrl(repo?.url)?.toLowerCase() !== 'https://github.com/' + slug.toLowerCase()) return;
   if (repo?.directory && repo.directory.replace(/^\.\//, '').replace(/\/$/, '') !== directory) return;
-  const maintainers = Array.isArray(pkg.maintainers)
-    ? pkg.maintainers.flatMap(value => typeof value === 'string' ? [{ username: value.split(' ')[0] }] : [])
-    : [];
-  const item = release({ ...pkg, maintainers, links: { repository: repo?.url } });
+  const item = release({ ...pkg, links: { repository: repo?.url } });
   if (!item) return;
   context.cache.set('release:' + name + '@' + item.version, { ...pkg, repository: { ...repo, directory } });
   return item;

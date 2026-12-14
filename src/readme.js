@@ -6,7 +6,7 @@
 import { marked } from 'marked';
 import { field } from './text.js';
 
-/** Bound the default review phase or each individual request in full mode. */
+/** Start the deadline for each lookup when its queue slot opens. */
 const timeout = 6000;
 
 /** Use the plain text renderer. Never render HTML or include badge labels. */
@@ -51,10 +51,9 @@ function passages(markdown) {
  *
  * @param {InspectionCandidate[]} sources - Distinct sources for one release.
  * @param {Record<string, ProviderSession>} contexts - Provider sessions for this search.
- * @param {AbortSignal | undefined} deadline - Shared deadline, omitted for full review.
  * @returns {Promise<string[]>} Clean passages from the first usable document.
  */
-async function load(sources, contexts, deadline) {
+async function load(sources, contexts) {
   for (const item of sources) {
     if (!item.readme) continue;
     try {
@@ -65,28 +64,23 @@ async function load(sources, contexts, deadline) {
     }
   }
   for (const item of sources) {
-    const { provider, context, schedule } = contexts[item.provider];
-    if (!provider.readme || deadline?.aborted) continue;
+    const { provider, context, scheduleReadme } = contexts[item.provider];
+    if (!provider.readme) continue;
     try {
-      const text = await schedule(() => {
-        if (deadline?.aborted) return;
-        const signal = deadline ?? AbortSignal.timeout(timeout);
-        return provider.readme?.(item, { ...context, signal });
-      });
+      const text = await scheduleReadme(() =>
+        provider.readme?.(item, { ...context, signal: AbortSignal.timeout(timeout) }));
       if (typeof text !== 'string' || !text.trim()) continue;
       const parts = passages(text);
       if (parts.length) return parts;
     } catch {
-      context.warn(deadline?.aborted
-        ? 'README review timed out. Use --readme-limit all to wait for each lookup.'
-        : 'Some READMEs could not be read. Ranking may be incomplete.');
+      context.warn('Some READMEs could not be read. Ranking may be incomplete.');
     }
   }
   return [];
 }
 
 /**
- * Use the shared request queue. A merged release uses one place in the budget,
+ * Use the provider request queue. A merged release uses one place in the budget,
  * regardless of the number of providers or queries that returned it.
  *
  * @param {Entry[]} pool - Unique candidates in review order.
@@ -96,12 +90,11 @@ async function load(sources, contexts, deadline) {
  * @returns {Promise<Map<Entry, string[]>>} Passages keyed by the original candidate.
  */
 export async function readmes(pool, sources, contexts, limit) {
-  const deadline = limit === 'all' ? undefined : AbortSignal.timeout(timeout);
   const selected = pool.filter(entry => sources.get(entry)?.some(item =>
     item.readme || contexts[item.provider].provider.readme
   )).slice(0, typeof limit === 'number' ? limit : undefined);
   const pages = await Promise.all(selected.map(entry =>
-    load(/** @type {InspectionCandidate[]} */ (sources.get(entry)), contexts, deadline)
+    load(/** @type {InspectionCandidate[]} */ (sources.get(entry)), contexts)
   ));
   return new Map(selected.map((entry, i) => [entry, pages[i]]));
 }

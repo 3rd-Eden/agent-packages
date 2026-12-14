@@ -212,7 +212,7 @@ test('review past both old count limits and honor explicit caps', async () => {
       providers: [provider], enrich: false, readmeLimit,
     });
     assert.equal(calls.size, expected);
-    assert.equal(signals.size, readmeLimit === 'all' ? expected : Math.min(expected, 1));
+    assert.equal(signals.size, expected);
     if (expected === 120) assert.equal(report.results[0].name, 'first-59');
   }
 });

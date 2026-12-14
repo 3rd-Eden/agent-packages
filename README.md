@@ -144,12 +144,12 @@ npx agent-packages "parallel tasks" "keywords:concurrency" --provider npm --prov
 
 **Automatic searches help find candidates.** Automatic phrases and tags cannot add provider votes to a package already found by a caller phrase. A package found only through automatic searches needs a matching README passage to compete with direct hits. The other candidates remain available as fallbacks. An explicit `keywords:` filter still searches the requested tag.
 
-The npm provider requests the registry README with the version metadata and reuses a complete response for verification. The registry README can describe a newer release. GitHub reads the README from the default branch. For a merged package, the search can use the repository README if the registry has none. For a workspace package, this fallback uses the child directory’s `README.md`. The default review uses four concurrent lookups and a shared six-second deadline. A slow provider can leave some candidates without README evidence. The candidates remain available for ranking.
+The npm provider requests the registry README with the version metadata and reuses a complete response for verification. The registry README can describe a newer release. GitHub reads the README from the default branch. For a merged package, the search can use the repository README if the registry has none. For a workspace package, this fallback uses the child directory’s `README.md`. If a lookup fails, the candidate stays in the ranking.
 
-Use `--readme-limit all` to try every eligible candidate in the review queue. In this mode, each lookup gets six seconds from the time it starts. A large search can take much longer because each npm release can require a separate `npm view` call. This option leaves the provider page sizes, owner catalog selection, judge shortlist and verification limits unchanged.
+By default, the search tries every eligible candidate in the review queue (`--readme-limit all`). Each lookup has six seconds from the time it starts. The npm provider can read up to twelve registry documents at once. GitHub and custom providers share four concurrent lookups. A large search can use substantial bandwidth and disk space because each npm document includes all published versions. To reduce this cost, set a count or use `0` to skip README review. The option leaves provider page sizes, owner catalog selection, the judge shortlist and verification limits unchanged.
 
 ```sh
-npx agent-packages "mcp config" --readme-limit all --json
+npx agent-packages "mcp config" --readme-limit 20 --json
 ```
 
 ### Abbreviations and related phrases
@@ -182,7 +182,7 @@ The API also accepts a custom `judge({ intent, candidates, signal })`. Return up
 | `--profile <file>` | Read a trusted YAML profile. Defaults to `AGENT_PACKAGES_PROFILE` when set. |
 | `--no-ai` | Disable local query expansion and judging. Automatic tag searches stay active. |
 | `--no-enrich` | Disable automatic phrase and tag searches. The API option is `enrich: false`. |
-| `--readme-limit <count or all>` | Omit for a six-second review without a count limit. Supply a count to cap that review, `0` to skip, or `all` for a separate timeout per lookup. The API accepts a number or `readmeLimit: 'all'`. |
+| `--readme-limit <count or all>` | Review all eligible candidates by default. Supply a count to limit the review or `0` to skip it. The API accepts a number or `readmeLimit: 'all'`. |
 | `--judge fm` | Explicitly request the local judge. |
 | `--intent <task>` | Describe the desired result for the judge. |
 | `--verified-only` | Exclude unknown results. |
@@ -209,9 +209,11 @@ The JSON report includes `queries`, `ai`, `results`, `excluded` and `warnings`. 
 
 The CLI prints compact tab-separated results and sends warnings and exclusions to stderr. Exit 0 means at least one result, 1 means no results and 2 means invalid input. A partial failure can produce results and warnings together.
 
-The npm provider searches a maintainer separately for up to four pages of 250 releases. Scope queries use one page and check the exact prefix. It checks the exact published version with `npm view`, rejects deprecated releases and checks GitHub repository status. Both archived and disabled flags must be false for verification. A verified repository still needs an API, license and compatibility review.
+The npm provider searches a maintainer separately for up to four pages of 250 releases. Scope queries use one page and check the exact prefix. It checks the exact published version with `npm-registry-fetch`, rejects deprecated releases and checks GitHub repository status. Both archived and disabled flags must be false for verification. A verified repository still needs an API, license and compatibility review.
 
-npm runs in the system temporary directory and uses the installed client's registry, credentials and cache. The CLI uses `GITHUB_TOKEN` when set. For more frequent searches, supply a token with read access to public repositories. The API accepts an Octokit request function as `github` on `discover` or on each explicit provider factory. With an authorization header in the Octokit defaults, GraphQL fetches public repositories and their root manifests in one request per query. REST handles truncated manifests, workspace files, READMEs and repository verification. Anonymous searches use REST. If GitHub reports an exhausted GraphQL primary quota, the provider uses REST search for the rest of that run. It stops repository searches on secondary throttling or access denial. See [GitHub rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api).
+The npm provider runs `npm search` for search pages. It reads release data directly with `npm-registry-fetch` and loads npm settings with `@npmcli/config`. Both use the system temporary directory as the working directory. They use user and global npm settings, including scoped registries, credentials and the npm cache.
+
+The CLI uses `GITHUB_TOKEN` when set. For more frequent searches, supply a token with read access to public repositories. The API accepts an Octokit request function as `github` on `discover` or on each explicit provider factory. With an authorization header in the Octokit defaults, GraphQL fetches public repositories and their root manifests in one request per query. REST handles truncated manifests, workspace files, READMEs and repository verification. Anonymous searches use REST. If GitHub reports an exhausted GraphQL primary quota, the provider uses REST search for the rest of that run. It stops repository searches on secondary throttling or access denial. See [GitHub rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api).
 
 A failed or rate-limited provider adds a warning and leaves usable hits from other providers available. Use public search terms and identities. The library never installs a search result or runs candidate code. It stores no search index between invocations.
 

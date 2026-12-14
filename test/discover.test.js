@@ -2,6 +2,9 @@
 
 import './fixtures/no-ai.js';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { view } from '../src/providers/npm/registry.js';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -222,32 +225,57 @@ test('keep both a preferred registry and a middleware implementation alongside a
 });
 
 test('keep valid npm records after redaction and reject malformed version metadata', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'npm-output-'));
-  const env = process.env;
-  const executable = join(dir, 'npm-cli.js');
-  process.env = { ...env, npm_execpath: executable };
-  t.after(async () => {
-    process.env = env;
-    await rm(dir, { recursive: true, force: true });
-  });
+  await registry(t, new Map(), {}, { invalid: { version: '1.0.0' } });
+  const executable = join(process.env.npm_config_cache, 'npm-cli.js');
+  process.env.npm_execpath = executable;
   await writeFile(executable, `
     /** @file Reproduce the npm output format when secret redaction breaks a record. */
     if (process.argv[2] === 'search') {
       console.log('[');
       console.log('{"name":"broken","sanitized_name":***@test/pkg"}');
       console.log(',');
-      console.log('{"name":"valid","version":"1.0.0"}');
+      console.log('{"name":"valid","version":"1.2.3"}');
       console.log(',');
-      console.log('{"name":"removed","version":"1.0.0"}');
+      console.log('{"name":"invalid","version":"2.0.0"}');
       console.log(']');
-    } else if (process.argv.includes('valid@1.0.0')) console.log('{"name":"valid","version":"1.0.0"}');
-    else console.log('{"name":"removed","version":***}');
+    } else throw new Error('Unexpected npm command');
   `);
-  const { results, excluded, warnings } = await discover(['sample'], { offline: true });
+  const { results, excluded, warnings } = await discover(['sample'], {
+    providers: [npmProvider({ github })], enrich: false,
+  });
   assert.deepEqual(results.map(p => p.name), ['valid']);
-  assert.deepEqual(excluded, [{ provider: 'npm', id: 'removed', name: 'removed', version: '1.0.0', status: 'metadata-unavailable' }]);
+  assert.deepEqual(excluded, [{ provider: 'npm', id: 'invalid', name: 'invalid', version: '2.0.0', status: 'metadata-unavailable' }]);
   assert.ok(warnings.some(w => w.includes('incomplete search data')));
   assert.doesNotMatch(JSON.stringify(warnings), /sanitized_name/);
+});
+
+test('use scoped npm credentials and reuse the exact release offline', async t => {
+  const requests = await registry(t);
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push([req.url, req.headers.authorization]);
+    res.setHeader('cache-control', 'public, max-age=300');
+    res.end(JSON.stringify({
+      name: '@team/pkg', 'dist-tags': { latest: '2.0.0' },
+      versions: { '1.0.0': { name: '@team/pkg', version: '1.0.0' } },
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const path = '//127.0.0.1:' + server.address().port + '/custom/';
+  process.env.npm_config_userconfig = join(process.env.npm_config_cache, 'user.npmrc');
+  process.env.TEST_TOKEN = 'fixture-token';
+  await writeFile(process.env.npm_config_userconfig, [
+    '@team:registry=http:' + path, path + ':_authToken=${TEST_TOKEN}',
+  ].join('\n'));
+  const env = { ...process.env };
+  const manifest = await view('@team/pkg', '1.0.0', { cache: new Map(), offline: false });
+  assert.equal(manifest.version, '1.0.0');
+  assert.deepEqual(await view('@team/pkg', '1.0.0', { cache: new Map(), offline: true }), manifest);
+  assert.deepEqual(seen, [['/custom/@team%2fpkg', 'Bearer fixture-token']]);
+  assert.deepEqual(requests, []);
+  assert.deepEqual({ ...process.env }, env);
 });
 
 test('load owner preferences and aliases from the CLI, including offline', async t => {
@@ -294,13 +322,14 @@ test('respect filters and direct lookups, and keep valid results on a catalog fa
     ['keywords:middleware', []],
   ]));
   const options = { providers: [npmProvider({ github })], prefer: ['alice', 'missing'] };
-  const direct = await discover(['middleware'], { ...options, limit: 1 });
-  assert.deepEqual(direct.results.map(p => p.name), ['middleware']);
-  assert.ok(direct.warnings.some(w => w.includes('missing')));
   const strict = await discover(['keywords:middleware'], options);
   assert.deepEqual(strict.results.map(p => p.name), ['my-solution']);
   assert.deepEqual(strict.excluded.map(p => p.status), ['archived']);
   assert.ok(seen.every(u => u.pathname !== '/mentions-only'));
+  const direct = await discover(['middleware'], { ...options, limit: 1 });
+  assert.deepEqual(direct.results.map(p => p.name), ['middleware']);
+  assert.ok(direct.warnings.some(w => w.includes('missing')));
+  assert.ok(seen.some(u => u.pathname === '/mentions-only'));
 });
 
 test('retry the next candidates, surface incomplete evidence and never promote unknowns', async t => {

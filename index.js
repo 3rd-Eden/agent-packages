@@ -27,7 +27,7 @@ export { fmJudge } from './src/judge.js';
 export async function discover(queries, options = {}) {
   const {
     github, providers = [npmProvider({ github }), githubProvider({ github })],
-    limit = defaultLimit, enrich = true, readmeLimit,
+    limit = defaultLimit, enrich = true, readmeLimit = 'all',
     intent, verifiedOnly = false, offline = process.env.npm_config_offline === 'true',
   } = options;
   const input = plan(queries, options);

@@ -92,7 +92,7 @@ const cli = new Command(manifest.name)
   .option('--judge <mode>', 'Request the fm judge explicitly and warn if unavailable.')
   .option('--no-ai', 'Disable automatic local query expansion and judging.')
   .option('--no-enrich', 'Skip automatic phrase and tag searches.')
-  .option('--readme-limit <count|all>', 'Limit README reviews. Use 0 to skip or all to wait for every candidate.',
+  .option('--readme-limit <count|all>', 'Review all eligible READMEs by default. Supply a count to limit review or 0 to skip it.',
     value => value === 'all' ? value : Number(value))
   .option('-l, --limit <count>', `Return 1 to ${maxLimit} results.`, Number, defaultLimit)
   .option('-p, --prefer <identity>', 'Prefer a username or @scope. Repeat for more.', append, [])
