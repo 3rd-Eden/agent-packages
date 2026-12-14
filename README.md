@@ -26,9 +26,18 @@ npx agent-packages "plugin system" "plugin manager" "middleware stack" "hook run
 npx agent-packages "CSS processing framework" "CSS preprocessor" "CSS transformations" "stylesheet processor" "CSS middleware" --prefer 3rdeden --json
 ```
 
-Use `--intent` to describe what the package must do. Give a detail that separates similar packages. The tool uses the task to rank eligible packages even with `--no-ai`. It keeps the task out of provider queries. Exact names and preferred matches keep their priority.
+Use `--intent` to describe what the package must do. Give a detail that separates similar packages. The tool uses the task to rank eligible packages even with `--no-ai`. By default, it keeps the task out of provider queries. Exact names and preferred matches keep their priority.
 
 The tool counts distinct task terms that the public phrases and aliases omit. It checks names, descriptions and all README passages it already read. It also checks word order in phrases such as “HTML to Markdown” and “Markdown from HTML”. More matches give a package a higher rank. Ties keep their previous order. A mention can describe a dependency or a limitation. Check the documentation before you choose a package.
+
+If the task is public, add `--expand-intent` or set `expandIntent: true` in the API. This allows one extra phrase within the eight-query limit. The tool can combine a requirement with a short public query or preserve a conversion such as `wav to mp3`.
+
+```sh
+npx agent-packages logger --intent "Send logs to Slack" --expand-intent --json
+npx agent-packages cache --intent "Store cache entries in SQLite" --expand-intent --json
+```
+
+These examples add `slack logger` and `sqlite cache`. Providers can receive these phrases. Results can also supply tags for automatic searches. Use only public task descriptions with this option. Check `queries` in the JSON report to see the actual searches. Offline searches and filter-only queries skip this step. An explicit `--expand-intent` still works with `--no-enrich` or `--no-ai`.
 
 Use `--json` to see the matching README passage in `evidence`. Check that the passage describes an operation the package provides. A package can also mention an operation performed by one of its dependencies.
 
@@ -148,7 +157,7 @@ npx agent-packages "parallel tasks" "keywords:concurrency" --provider npm --prov
 1. Search each provider with the caller's terms and aliases. The local model can add up to two public phrases. Each provider can then search up to three related phrases and up to two frequent tags from its own public hits. Related phrases take priority over tags. The limit is eight searches per provider or per distinct npm registry. Filter-only searches skip automatic enrichment. Catalogs and tag results cannot trigger more searches.
 2. Merge releases by provider and ID. Use the best position per package and query across providers. Rank names and descriptions with MiniSearch. Use this preliminary order to select documents.
 3. Queue eligible candidates for README review without a default count limit. Start with exact names, up to six owner candidates and the leading hit from each caller page. Give priority to strong metadata matches from caller searches and searches without model phrases. Then consider automatic page leaders and alternate results from distinct repositories. Review the remaining candidates in preliminary rank order. Each merged package uses one place. Filter-only searches skip this step.
-4. Parse the first 32,768 characters of each README with Marked. Index up to 100 distinct passages from paragraphs, list items and code examples. Skip navigation links, images and installation commands. Compare word forms and adjacent pairs across all the requested phrases.
+4. Parse the first 32,768 characters of each README with Marked. Index up to 100 distinct passages from paragraphs, list items and code examples. Keep single external link labels in integration sections and lists of adapters or plugins. Skip link destinations, navigation menus, images and installation commands. Compare word forms and adjacent pairs across all the requested phrases.
 5. Combine search results, the best matching passage and the fraction of passages about the same subject by reciprocal rank. For automatic phrases, give extra weight to metadata matches when a passage covers at least two caller terms, or the only term for a single-word query. Dictionary expansions count toward coverage. Each position contributes `1 / (4 + zero-based rank)`. Require a matching passage with at least one word from a supplied phrase or alias. A second word can come from an automatic phrase. A copy of the package description does not count. After that first match, count distinct passages about a subject introduced in the name, description or opening paragraphs.
 6. Keep exact names first. Promote up to two preferred packages when all words of a phrase match the name and description together or one README passage. Words of at least five characters allow prefixes and fuzzy matching.
 7. When available, the local judge reviews the first 20 candidates. Verify up to two batches of finalists, each at most the requested limit, with up to four concurrent checks. Combine verified repository redirects when the package name and provider relationship also match. Return verified results before unknowns.
@@ -169,7 +178,7 @@ For example, run `agent-packages "mcp config" --no-ai --json` and check `queries
 
 On macOS, the CLI and API also request English word completions from the system spell checker through `osascript`. Only completions that occur in public results can become search terms. The dictionary and context rules work on all platforms, including when the spell checker is unavailable or the search is offline.
 
-These rules apply to queries of one to four words with English letters. They skip scoped names, punctuation and filters. Use `--no-enrich` to keep only explicit terms and aliases. The `--no-ai` option leaves dictionary, spelling, context and tag searches enabled.
+These rules apply to queries of one to four words with English letters. They skip scoped names, punctuation and filters. Use `--no-enrich` to keep only explicit terms, aliases and any phrase you request with `--expand-intent`. The `--no-ai` option leaves dictionary, spelling, context and tag searches enabled.
 
 ### Local model expansion and judging
 
@@ -177,7 +186,7 @@ On a Mac with Apple's `fm` CLI and the optional [fm-decisions](https://www.npmjs
 
 Before retrieval, the model receives only the caller's public phrases. It can suggest an operation and a technical mechanism. A suggestion must share a word stem with a public query or alias. This rule can exclude synonyms with no shared words. The search discards duplicates and invalid phrases and reserves one remaining search for a related phrase or tag. The providers receive the accepted phrases. Offline searches, filter-only queries and `--no-enrich` skip generation.
 
-After ranking, the judge sees the original queries or the task supplied with `--intent`, plus candidate names, short descriptions and matching README excerpts of up to 200 characters. The task stays out of provider searches. Treat all candidate text as untrusted data. A judge can promote up to three candidates after exact and preferred matches. All selected candidates still require verification.
+After ranking, the judge sees the original queries or the task supplied with `--intent`, plus candidate names, short descriptions and matching README excerpts of up to 200 characters. Only `--expand-intent` permits task words in provider queries. Treat all candidate text as untrusted data. A judge can promote up to three candidates after exact and preferred matches. All selected candidates still require verification.
 
 Use `--json` to check `ai.expansion`, `ai.phrases` and `ai.judge`. The two steps report `off`, `unavailable`, `skipped`, `completed` or `failed`. A completed step can return no suggestions or promotions. A failure adds a warning and keeps the original terms or search ranking. Use `--judge fm` to request the local judge explicitly and get a warning if it cannot run.
 
@@ -191,11 +200,12 @@ The API also accepts a custom `judge({ intent, candidates, signal })`. Return up
 | `--limit <count>` | Return 1 to 60 results. The default is 20. |
 | `--prefer <owner>` | Search a preferred username or scope. Repeat for up to 12 identities. |
 | `--profile <file>` | Read a trusted YAML profile. Defaults to `AGENT_PACKAGES_PROFILE` when set. |
-| `--no-ai` | Disable local query expansion and judging. Automatic tag searches stay active. |
+| `--no-ai` | Disable model suggestions and local judging. Automatic tag searches stay active. |
 | `--no-enrich` | Disable automatic phrase and tag searches. The API option is `enrich: false`. |
 | `--readme-limit <count or all>` | Review all eligible candidates by default. Supply a count to limit the review or `0` to skip it. The API accepts a number or `readmeLimit: 'all'`. |
 | `--judge fm` | Explicitly request the local judge. |
 | `--intent <task>` | Describe the task for local ranking and the optional judge. Use up to 1000 characters. |
+| `--expand-intent` | Allow one extra public phrase from `--intent`. The API option is `expandIntent: true`. |
 | `--verified-only` | Exclude unknown results. |
 | `--offline` | Skip providers without offline support. Use cached npm data and skip GitHub checks. |
 | `--json` | Print the complete report. |

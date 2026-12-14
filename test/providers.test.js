@@ -372,3 +372,49 @@ test('reject invalid configurations before any provider starts', async () => {
   assert.deepEqual(requests, []);
   assert.equal(npmProvider().id, 'npm');
 });
+
+test('expand a public task once and keep the original query and exact match first', async () => {
+  const calls = [];
+  /** @type {SearchProvider} */
+  const provider = {
+    id: 'public',
+    search(term) {
+      calls.push(term);
+      return term === 'logger'
+        ? [{ name: 'generic' }, { name: 'logger' }]
+        : [{ name: 'transport', readme: 'A logger for Slack webhooks.' }];
+    },
+    inspect: verified,
+  };
+  const options = { providers: [provider], enrich: false, ai: false, intent: 'Send logs to Slack using Redis' };
+  await discover(['logger'], options);
+  assert.deepEqual(calls, ['logger']);
+  const report = await discover(['logger'], { ...options, expandIntent: true });
+  assert.deepEqual(calls, ['logger', 'logger', 'slack logger']);
+  assert.deepEqual(report.queries, ['logger', 'slack logger']);
+  assert.deepEqual(report.results.map(hit => hit.name), ['logger', 'transport', 'generic']);
+  assert.deepEqual(report.results[1].matches, [1]);
+  assert.deepEqual(report.ai.phrases, []);
+  assert.ok(!JSON.stringify(report).includes('Redis'));
+});
+
+test('respect intent expansion limits, offline mode and filters', async () => {
+  const provider = { id: 'public', supportsOffline: true, search: () => [] };
+  const options = { providers: [provider], enrich: false, intent: 'Store in SQLite', expandIntent: true };
+  for (const terms of [['keywords:cache'], ['@team/cache'], ['cache', 'sqlite cache'],
+    ['cache', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']]) {
+    assert.deepEqual((await discover(terms, options)).queries, terms);
+  }
+  assert.deepEqual((await discover(['cache'], { ...options, offline: true })).queries, ['cache']);
+  for (const intent of ['Use https://example.org', 'Use token=ABC', 'Use @private/cache', 'Use keywords:private']) {
+    assert.deepEqual((await discover(['cache'], { ...options, intent })).queries, ['cache']);
+  }
+  const expanded = await discover(['cache'], { ...options, intent: 'Store in sqlite.' });
+  assert.deepEqual(expanded.queries, ['cache', 'sqlite cache']);
+  const conversion = { ...options, intent: 'Convert WAV into MP3' };
+  const formats = ['audio converter', 'wav to mp3'];
+  assert.deepEqual((await discover(['audio converter'], conversion)).queries, formats);
+  assert.deepEqual((await discover(formats, conversion)).queries, formats);
+  await assert.rejects(discover(['cache'], { expandIntent: true }), /intent/);
+  await assert.rejects(discover(['cache'], { expandIntent: 'false' }), /boolean/);
+});

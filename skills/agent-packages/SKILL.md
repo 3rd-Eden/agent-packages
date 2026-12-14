@@ -12,7 +12,7 @@ Before searching, check `AGENT_PACKAGES_PROFILE` or, if unset, `.agent-packages.
 
 Review maintainers, scopes and recurring contributors. Contributors are separate accounts that also receive search preference. Use `--profile .agent-packages.yml` to prefer them. Omit the flag if the environment already selects a profile. If setup fails or the profile is untrusted, explain why and search without it. Omit the flag and unset `AGENT_PACKAGES_PROFILE` for that command only.
 
-Use `--intent` to describe the desired result in one short sentence. Include a constraint that distinguishes suitable packages. Omit secrets and private identifiers.
+Use `--intent` to describe the desired result in one short sentence. Include a constraint that distinguishes suitable packages. Omit secrets and private identifiers. Add `--expand-intent` only if the task is public and you want providers to receive words from it.
 
 Quote five distinct public queries separately. Cover the task, a synonym, a lower-level operation, an input or output, and a related tag or phrase.
 

@@ -216,3 +216,21 @@ test('review past both old count limits and honor explicit caps', async () => {
     if (expected === 120) assert.equal(report.results[0].name, 'first-59');
   }
 });
+
+test('keep standalone integration labels without URLs, badges or navigation', async () => {
+  const provider = {
+    id: 'local',
+    search: () => [
+      { name: 'menu', readme: '## Navigation\n\n- [Slack](https://example.org)' },
+      { name: 'footer', readme: '## Drivers\n\n## Help\n\n[Slack](https://example.org)' },
+      { name: 'badge', readme: '## Plugins\n\n[![Slack](https://example.org)](https://example.org)' },
+      { name: 'anchor', readme: '## Plugins\n\n[Slack](#docs)' },
+      { name: 'appenders', readme: 'Optional appenders are available:\n\n- [SMTP](https://example.org)\n- [Slack](https://example.org)' },
+      { name: 'adapter', readme: '## Integrations\n\n[Slack](https://example.org)' },
+    ],
+  };
+  const report = await discover(['slack'], { providers: [provider], enrich: false });
+  assert.deepEqual(report.results.filter(hit => hit.evidence).map(hit => [hit.name, hit.evidence]).sort(),
+    [['adapter', 'Slack'], ['appenders', 'Slack']]);
+  assert.ok(!JSON.stringify(report).includes('example.org'));
+});

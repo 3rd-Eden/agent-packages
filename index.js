@@ -1,7 +1,7 @@
 /** @file Public entry point for package discovery. */
 /** @import { DiscoverOptions, SearchReport } from './index.js' */
 
-import { defaultLimit, plan } from './src/queries.js';
+import { defaultLimit, intentQuery, plan } from './src/queries.js';
 import { hasFM, suggest } from './src/ai.js';
 import { collect } from './src/search.js';
 import { rank } from './src/rank.js';
@@ -42,6 +42,9 @@ export async function discover(queries, options = {}) {
     ? await suggest(input, warnings)
     : { expansion: local ? 'skipped' : inactive, phrases: [] };
   const terms = [...input.terms, ...expansion.phrases];
+  if (options.expandIntent && intent && !offline) {
+    terms.push(...intentQuery({ ...input, terms }, intent));
+  }
   const search = await collect(providers, { ...input, terms }, { offline, enrich, warnings });
   const ranked = await rank(search, input, limit, readmeLimit, expansion.phrases, intent);
   const { ordered, status } = await rerank(ranked, { judge, intent: intent ?? input.original.join(' '), warnings });

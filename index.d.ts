@@ -126,6 +126,8 @@ export interface DiscoverOptions {
   providers?: readonly SearchProvider[];
   /** Task for local ranking and the optional judge. Limit of 1000 characters. */
   intent?: string;
+  /** Allow one extra public query with words from intent. Defaults to false. */
+  expandIntent?: boolean;
   /** Use the local Apple model for query expansion and judging when available. Defaults to true. */
   ai?: boolean;
   /** Local model or function that returns up to three IDs in order of preference. */
