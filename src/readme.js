@@ -16,6 +16,9 @@ parser.textRenderer.html = () => '';
 /** Ignore images and their alternative text. */
 parser.textRenderer.image = () => '';
 
+/** Keep adapter names in integration lists without indexing ordinary link menus. */
+const integration = /\b(?:integration|adapter|appender|transport|plugin|connector|driver|backend)s?\b/i;
+
 /**
  * Keep distinct paragraphs and examples. Discard link destinations, badges
  * and terminal controls before indexing or sending excerpts to the judge.
@@ -26,22 +29,34 @@ parser.textRenderer.image = () => '';
 function passages(markdown) {
   const paragraphs = new Set();
   const blocks = marked.lexer(markdown.slice(0, 32768));
-  marked.walkTokens(blocks, token => {
-    if (paragraphs.size >= 100) return;
-    let text;
-    if (token.type === 'code') {
-      text = token.text;
-    } else if ((token.type === 'paragraph' || token.type === 'text') && token.tokens) {
-      if (token.tokens.every(part => part.type === 'link' || !part.raw.trim())) return;
-      text = parser.parseInline(token.tokens, parser.textRenderer);
-    } else return;
-    const plain = field(text.replace(/https?:\/\/\S+/gi, ''), 32768);
-    if (!plain || /^(?:[$>]\s*)?(?:npm|yarn|pnpm|bun)\s+(?:i|install|add)\b/i.test(plain)) return;
-    for (const part of plain.match(/.{1,799}(?:\s|$)|.{800}/gu) ?? []) {
-      paragraphs.add(part.trim());
-      if (paragraphs.size === 100) break;
-    }
-  });
+  let section = false;
+  let introduction = false;
+  for (const block of blocks) {
+    if (block.type === 'space') continue;
+    if (block.type === 'heading') section = integration.test(block.text);
+    const keepLinks = section || (block.type === 'list' && introduction);
+    introduction = block.type === 'paragraph' && integration.test(block.text);
+    marked.walkTokens([block], token => {
+      if (paragraphs.size >= 100) return;
+      let text;
+      if (token.type === 'code') {
+        text = token.text;
+      } else if ((token.type === 'paragraph' || token.type === 'text') && token.tokens) {
+        if (token.tokens.every(part => part.type === 'link' || !part.raw.trim())) {
+          const [link] = token.tokens;
+          if (!keepLinks || token.tokens.length !== 1 || link.type !== 'link' || !/^https?:\/\//i.test(link.href)) return;
+        }
+        text = parser.parseInline(token.tokens, parser.textRenderer);
+      } else return;
+      const plain = field(text.replace(/https?:\/\/\S+/gi, ''), 32768);
+      if (!plain || /^(?:[$>]\s*)?(?:npm|yarn|pnpm|bun)\s+(?:i|install|add)\b/i.test(plain)) return;
+      for (const part of plain.match(/.{1,799}(?:\s|$)|.{800}/gu) ?? []) {
+        paragraphs.add(part.trim());
+        if (paragraphs.size === 100) break;
+      }
+    });
+    if (paragraphs.size >= 100) break;
+  }
   return [...paragraphs];
 }
 

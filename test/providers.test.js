@@ -99,6 +99,69 @@ test('enrich each provider separately and count unique public candidates once', 
   assert.deepEqual(report.warnings, []);
 });
 
+test('use intent to rank README evidence without AI or extra provider queries', async () => {
+  const calls = [];
+  /** @type {SearchProvider} */
+  const provider = {
+    id: 'local',
+    search(term) {
+      calls.push(term);
+      return [
+        { name: 'alpha', readme: 'Parse CSV from local files.' },
+        { name: 'bravo', readme: 'Parse CSV from network streams.' },
+        { name: 'parse csv' },
+      ];
+    },
+    inspect: verified,
+  };
+  const options = { providers: [provider], ai: false, enrich: false };
+  const baseline = await discover(['parse csv'], options);
+  const report = await discover(['parse csv'], { ...options, intent: 'Read network streams' });
+  assert.deepEqual(baseline.results.map(item => item.name), ['parse csv', 'alpha', 'bravo']);
+  assert.deepEqual(report.results.map(item => item.name), ['parse csv', 'bravo', 'alpha']);
+  assert.deepEqual(calls, ['parse csv', 'parse csv']);
+  assert.deepEqual(report.queries, ['parse csv']);
+  assert.deepEqual(report.results[1].matches, [0]);
+});
+
+test('find intent outside the public excerpt and respect the README budget', async () => {
+  const readme = 'Run a background task queue.';
+  const provider = {
+    id: 'local',
+    search: () => [
+      { name: 'first', readme: readme + '\n\nNo support for Redis.' },
+      { name: 'second', readme: readme + '\n\nStore jobs in Redis.' },
+    ],
+    inspect: verified,
+  };
+  const options = { providers: [provider], enrich: false, intent: 'Use Redis', expandIntent: false };
+  const report = await discover(['task queue'], options);
+  assert.equal(report.results[0].name, 'second');
+  assert.equal(report.results[0].evidence, readme);
+  const limited = await discover(['task queue'], { ...options, readmeLimit: 0 });
+  assert.equal(limited.results[0].name, 'first');
+});
+
+test('match conversion direction in metadata and preserve ties for repeated query words', async () => {
+  const provider = {
+    id: 'local',
+    search: () => [
+      { name: 'alpha', description: 'Convert TypeScript types to JSON Schema' },
+      { name: 'bravo', description: 'Convert JSON Schema to TypeScript types' },
+    ],
+    inspect: verified,
+  };
+  const options = { providers: [provider], enrich: false };
+  const terms = ['json schema'];
+  const baseline = await discover(terms, options);
+  assert.equal(baseline.results[0].name, 'alpha');
+  assert.deepEqual(await discover(terms, { ...options, intent: 'JSON Schema' }), baseline);
+  for (const intent of ['Generate TypeScript types from JSON Schema', 'Convert JSON Schema into TypeScript types']) {
+    const report = await discover(terms, { ...options, intent });
+    assert.equal(report.results[0].name, 'bravo');
+  }
+});
+
 test('keep exact and preferred phrase matches ahead of the judge and ignore tag-only owners', async () => {
   const provider = {
     id: 'public',
@@ -308,4 +371,51 @@ test('reject invalid configurations before any provider starts', async () => {
   }
   assert.deepEqual(requests, []);
   assert.equal(npmProvider().id, 'npm');
+});
+
+test('expand a public task once and keep the original query and exact match first', async () => {
+  const calls = [];
+  /** @type {SearchProvider} */
+  const provider = {
+    id: 'public',
+    search(term) {
+      calls.push(term);
+      return term === 'logger'
+        ? [{ name: 'generic' }, { name: 'logger' }]
+        : [{ name: 'transport', readme: 'A logger for Slack webhooks.' }];
+    },
+    inspect: verified,
+  };
+  const options = { providers: [provider], enrich: false, ai: false, intent: 'Send logs to Slack using Redis' };
+  const local = await discover(['logger'], { ...options, expandIntent: false });
+  assert.deepEqual(local.queries, ['logger']);
+  assert.deepEqual(calls, ['logger']);
+  const report = await discover(['logger'], options);
+  assert.deepEqual(calls, ['logger', 'logger', 'slack logger']);
+  assert.deepEqual(report.queries, ['logger', 'slack logger']);
+  assert.deepEqual(report.results.map(hit => hit.name), ['logger', 'transport', 'generic']);
+  assert.deepEqual(report.results[1].matches, [1]);
+  assert.deepEqual(report.ai.phrases, []);
+  assert.ok(!JSON.stringify(report).includes('Redis'));
+});
+
+test('respect intent expansion limits, offline mode and filters', async () => {
+  const provider = { id: 'public', supportsOffline: true, search: () => [] };
+  const options = { providers: [provider], enrich: false, intent: 'Store in SQLite' };
+  for (const terms of [['keywords:cache'], ['@team/cache'], ['cache', 'sqlite cache'],
+    ['cache', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']]) {
+    assert.deepEqual((await discover(terms, options)).queries, terms);
+  }
+  assert.deepEqual((await discover(['cache'], { ...options, offline: true })).queries, ['cache']);
+  for (const intent of ['Use https://example.org', 'Use token=ABC', 'Use @private/cache', 'Use keywords:private']) {
+    assert.deepEqual((await discover(['cache'], { ...options, intent })).queries, ['cache']);
+  }
+  const expanded = await discover(['cache'], { ...options, intent: 'Store in sqlite.' });
+  assert.deepEqual(expanded.queries, ['cache', 'sqlite cache']);
+  const conversion = { ...options, intent: 'Convert WAV into MP3' };
+  const formats = ['audio converter', 'wav to mp3'];
+  assert.deepEqual((await discover(['audio converter'], conversion)).queries, formats);
+  assert.deepEqual((await discover(formats, conversion)).queries, formats);
+  await assert.rejects(discover(['cache'], { expandIntent: true }), /intent/);
+  await assert.rejects(discover(['cache'], { expandIntent: 'false' }), /boolean/);
 });

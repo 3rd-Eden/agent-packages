@@ -6,7 +6,7 @@
 import MiniSearch from 'minisearch';
 import { merge } from './merge.js';
 import { readmes } from './readme.js';
-import { evidence, summaries } from './relevance.js';
+import { evidence, rankIntent, summaries } from './relevance.js';
 
 /**
  * Require every query word and keep short identifiers exact.
@@ -138,9 +138,10 @@ function matchOwners(candidates, terms, documents) {
  * @param {number} limit - Shortlist size used to cap preferred matches.
  * @param {number | 'all' | undefined} readmeLimit - Optional cap or full review.
  * @param {string[]} [model] - Model suggestions to exclude from the protected review slots.
+ * @param {string} [intent] - Task used only after retrieval.
  * @returns {Promise<Ranking>} Candidate order before judging and inspection.
  */
-export async function rank(collection, { original, terms, prefer }, limit, readmeLimit, model = []) {
+export async function rank(collection, { original, terms, prefer }, limit, readmeLimit, model = [], intent) {
   const { queries, contexts } = collection;
   const { candidates, sources, votes } = merge(collection, prefer);
   const entries = [...candidates.values()];
@@ -193,6 +194,7 @@ export async function rank(collection, { original, terms, prefer }, limit, readm
   const supported = fuse(signals);
   const ranked = fuse([supported, ...passages.map(list => list.filter(item => item.matches.length))]
     .map((items, index) => ({ index, items })));
+  if (intent) rankIntent(ranked, documents, phrases, intent);
   const { preferred, filtered } = prefer.length && candidates.size
     ? matchOwners(candidates, terms, documents)
     : { preferred: [], filtered: [] };

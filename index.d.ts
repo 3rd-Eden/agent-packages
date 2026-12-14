@@ -124,8 +124,10 @@ export interface JudgeInput {
 export interface DiscoverOptions {
   /** Replaces the default npm and GitHub providers. The order breaks ties. */
   providers?: readonly SearchProvider[];
-  /** Task description for the judge only, up to 1000 characters. */
+  /** Public task for search, ranking and the optional judge. Limit of 1000 characters. */
   intent?: string;
+  /** Defaults to true. Set false to exclude intent from provider queries. The judge still receives the task. */
+  expandIntent?: boolean;
   /** Use the local Apple model for query expansion and judging when available. Defaults to true. */
   ai?: boolean;
   /** Local model or function that returns up to three IDs in order of preference. */
@@ -136,7 +138,7 @@ export interface DiscoverOptions {
   aliases?: Record<string, string>;
   /** Maximum results, from 1 to 60. Defaults to 20. */
   limit?: number;
-  /** Search additional phrases and up to two tags per provider. Defaults to true. */
+  /** Search additional phrases and tags. Defaults to true. Intent expansion is independent. */
   enrich?: boolean;
   /** Review all eligible READMEs by default. Supply a count to limit review or 0 to skip it. */
   readmeLimit?: number | 'all';

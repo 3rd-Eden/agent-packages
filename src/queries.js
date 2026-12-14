@@ -87,6 +87,10 @@ export function plan(queries, options) {
   if (intent !== undefined && (typeof intent !== 'string' || !intent.trim() || intent.length > 1000)) {
     throw new TypeError('Supply a short description of the task for intent.');
   }
+  if (options.expandIntent !== undefined && typeof options.expandIntent !== 'boolean') {
+    throw new TypeError('Use a boolean for expandIntent.');
+  }
+  if (options.expandIntent && !intent) throw new TypeError('Supply intent to expand the task.');
   if (judge !== undefined && judge !== 'fm' && typeof judge !== 'function') {
     throw new TypeError('Use fm or a function for judge.');
   }
@@ -122,4 +126,34 @@ export function popularTags(items, queries) {
     }
   }
   return [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a));
+}
+
+/**
+ * Build one provider query from the public task and a short search phrase.
+ * @param {SearchPlan} plan - Public terms including aliases and model phrases.
+ * @param {string} intent - Task approved for public search.
+ * @returns {string[]} At most one extra provider query.
+ */
+export function intentQuery({ original, terms }, intent) {
+  if (terms.length >= queryLimit) return [];
+  const subject = original.find(term => /^[a-z][a-z0-9-]*(?: +[a-z0-9-]+){0,3}$/i.test(term));
+  if (!subject) return [];
+  // Preserve both endpoints when the caller describes a format conversion.
+  const conversion = /^convert ([a-z][a-z0-9]{1,31}) (?:to|into) ([a-z][a-z0-9]{1,31})[.!?]?$/i.exec(intent.trim());
+  if (conversion) {
+    const phrase = (conversion[1] + ' to ' + conversion[2]).toLowerCase();
+    return terms.some(term => term.toLowerCase() === phrase) ? [] : [phrase];
+  }
+  const known = new Set(terms.join(' ').toLowerCase().split(/\s+/));
+  const parts = intent.trim().replace(/[.!?]$/, '').split(/\s+/);
+  // Prefer a named technology. Also accept a lowercase requirement at the end.
+  for (const [i, word] of parts.entries()) {
+    if (!/^[a-z][a-z0-9]{1,31}$/i.test(word) || known.has(word.toLowerCase())) continue;
+    const named = /[A-Z]/.test(word.slice(1));
+    const requirement = i > 0 && /^(?:to|with|in|via|using|on|through)$/i.test(parts[i - 1]);
+    if (!named && !(requirement && (i === parts.length - 1 || /^[A-Z]/.test(word)))) continue;
+    const phrase = word.toLowerCase() + ' ' + subject.toLowerCase();
+    if (validTerm(phrase)) return [phrase];
+  }
+  return [];
 }
