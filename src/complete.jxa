@@ -1,0 +1,16 @@
+// Run in the macOS JavaScript for Automation runtime. Input words are arguments.
+ObjC.import('AppKit');
+
+function run(words) {
+  const checker = $.NSSpellChecker.sharedSpellChecker;
+  const tag = $.NSSpellChecker.uniqueSpellDocumentTag;
+  try {
+    return JSON.stringify(words.map(word => ObjC.deepUnwrap(
+      checker.completionsForPartialWordRangeInStringLanguageInSpellDocumentWithTag(
+        $.NSMakeRange(0, word.length), word, 'en_US', tag
+      )
+    ) || []));
+  } finally {
+    checker.closeSpellDocumentWithTag(tag);
+  }
+}

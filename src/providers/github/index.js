@@ -1,9 +1,9 @@
 /** @file Discover npm-compatible packages in public GitHub repositories. */
 /** @import { Candidate, DiscoverOptions, SearchContext, SearchProvider } from '../../../index.js' */
-/** @import { GitPackage } from './manifest.js' */
 
 import { request } from '@octokit/request';
-import { readManifest } from './manifest.js';
+import { remember } from './workspaces.js';
+import { readFile, readManifest, usableRoot } from './manifest.js';
 import { inspectRepository, rateLimitMessage } from './repository.js';
 
 /** Bound manifest traffic separately from the GitHub search quota. */
@@ -59,12 +59,13 @@ async function search(github, term, { keyword, limit, cache, warn }) {
         });
         cache.set(id, manifest);
       }
-      const pkg = /** @type {GitPackage | undefined} */ (await cache.get(id));
-      if (!pkg) continue;
+      const pkg = /** @type {Record<string, any> | undefined} */ (await cache.get(id));
+      remember(cache, github, slug, pkg, keyword ? 'keywords:' + term : term);
+      if (!pkg || !usableRoot(pkg)) continue;
       items.push({
         id, name: pkg.name, version: slug, repository: 'https://github.com/' + slug,
         description: pkg.description || repo.description,
-        keywords: [...new Set([...(pkg.keywords ?? []), ...(repo.topics ?? [])])],
+        keywords: [...new Set([...(Array.isArray(pkg.keywords) ? pkg.keywords : []), ...(repo.topics ?? [])])],
       });
     }
   } catch (error) {
@@ -89,11 +90,13 @@ export function githubProvider({ github = request } = {}) {
     id: 'github', source: 'github', mergeWith: 'npm', rateLimitMessage,
     /** @type {SearchProvider['search']} */
     search: (term, context) => search(github, term, context),
-    /** Read the root README from the same default branch as the package manifest. */
+    /** Read the package README from the same default branch as the package manifest. */
     async readme(item, { cache, offline, signal, warn }) {
       if (offline || cache.has('limited')) return;
-      const [owner, repo] = item.id.split('/');
+      const [slug, directory] = item.id.split('#');
+      const [owner, repo] = slug.split('/');
       try {
+        if (directory) return await readFile(github, slug, directory + '/README.md', signal);
         const { data } = await github('GET /repos/{owner}/{repo}/readme', {
           owner, repo, request: { signal },
         });
@@ -108,9 +111,9 @@ export function githubProvider({ github = request } = {}) {
     },
     /** Recheck repository status before presenting a Git dependency. */
     async inspect(item, context) {
-      const pkg = /** @type {GitPackage} */ (await context.cache.get(item.id));
+      const pkg = /** @type {Record<string, any>} */ (await context.cache.get(item.id));
       const status = await inspectRepository(/** @type {string} */ (item.repository), context, github);
-      return { ...status, node: pkg.node };
+      return { ...status, node: pkg.engines?.node };
     },
   };
 }

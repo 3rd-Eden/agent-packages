@@ -37,7 +37,7 @@ export function hasFM() {
 }
 
 /**
- * Use only public phrases as input. Reserve one query for an observed tag.
+ * Use only public phrases as input. Reserve one query for a related phrase or tag.
  * Discard filters, URLs, switches, control characters and duplicate suggestions.
  *
  * @param {SearchPlan} plan - Public queries and explicit aliases.
