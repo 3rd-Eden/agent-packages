@@ -51,7 +51,7 @@
     "typescript": "^6.0.3"
   },
   "optionalDependencies": {
-    "fm-decisions": "0.1.0"
+    "fm-decisions": "0.1.1"
   },
   "dependencies": {
     "@octokit/request": "^10.0.19",

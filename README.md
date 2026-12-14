@@ -4,7 +4,7 @@ Search npm and public GitHub repositories by capability. Add custom providers fo
 
 ## Install
 
-Use Node.js 22.12 or later and npm 10 or later. For automatic query expansion and judging on a Mac, install with Node.js 26 or later and check the system model with `fm models`.
+Use Node.js 22.12 or later and npm 10 or later. For local AI on a Mac, install the optional dependencies and check the system model with `fm models`.
 
 ```sh
 npm install agent-packages
@@ -156,7 +156,7 @@ These rules apply to queries of one to four words with English letters. They ski
 
 ### Local model expansion and judging
 
-On a Mac with Apple's `fm` CLI and the optional [fm-decisions](https://www.npmjs.com/package/fm-decisions) client, both steps run automatically. The client requires Node.js 26 or later. Use `--no-ai` or `ai: false` to disable both steps. Set `AGENT_PACKAGES_AI=off` to disable automatic use across searches.
+On a Mac with Apple's `fm` CLI and the optional [fm-decisions](https://www.npmjs.com/package/fm-decisions) client, both steps run automatically. Version 0.1.1 of the client supports Node.js 22.12.0 or later. If an earlier installation skipped the client, run `npm install --include=optional`. Use `--no-ai` or `ai: false` to disable both steps. Set `AGENT_PACKAGES_AI=off` to disable automatic use across searches.
 
 Before retrieval, the model receives only the caller's public phrases. It can suggest an operation and a technical mechanism. The search discards duplicates and invalid phrases and reserves one remaining search for a related phrase or tag. The providers receive the accepted phrases. Offline searches, filter-only queries and `--no-enrich` skip generation.
 
