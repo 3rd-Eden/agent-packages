@@ -70,7 +70,7 @@ export async function rerank({ pinned, ordered }, { judge, intent, warnings }) {
   } catch (error) {
     const code = /** @type {NodeJS.ErrnoException} */ (error)?.code;
     if (judge === 'fm' && (code === 'ENOENT' || code === 'ERR_MODULE_NOT_FOUND')) {
-      warnings.add('FM needs Node 26, fm-decisions and the Apple fm CLI. Kept the search ranking.');
+      warnings.add('FM needs fm-decisions and the Apple fm CLI. Kept the search ranking.');
       return { ordered, status: 'failed' };
     }
   }

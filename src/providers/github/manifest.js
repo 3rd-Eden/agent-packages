@@ -23,6 +23,16 @@ export async function readFile(github, slug, path, signal) {
 }
 
 /**
+ * Accept the same root and workspace manifests from both GitHub APIs.
+ * @param {string} text - UTF-8 manifest contents.
+ * @returns {Record<string, any> | undefined} A package object.
+ */
+export function parseManifest(text) {
+  const pkg = JSON.parse(text.replace(/^\uFEFF/, ''));
+  if (pkg && typeof pkg === 'object' && !Array.isArray(pkg)) return pkg;
+}
+
+/**
  * Read a package manifest even when the root cannot be a Git dependency.
  *
  * @param {typeof request} github - Octokit request function.
@@ -33,8 +43,7 @@ export async function readFile(github, slug, path, signal) {
  */
 export async function readManifest(github, slug, signal, path = 'package.json') {
   const text = await readFile(github, slug, path, signal);
-  const pkg = text && JSON.parse(text);
-  if (pkg && typeof pkg === 'object' && !Array.isArray(pkg)) return pkg;
+  if (text) return parseManifest(text);
 }
 
 /**

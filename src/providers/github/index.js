@@ -2,6 +2,7 @@
 /** @import { Candidate, DiscoverOptions, SearchContext, SearchProvider } from '../../../index.js' */
 
 import { request } from '@octokit/request';
+import { repositories } from './search.js';
 import { remember } from './workspaces.js';
 import { readFile, readManifest, usableRoot } from './manifest.js';
 import { inspectRepository, rateLimitMessage } from './repository.js';
@@ -34,19 +35,16 @@ function query(term, keyword) {
  * @param {SearchContext} context - Search budget and provider cache.
  * @returns {Promise<Candidate[]>} Packages in GitHub relevance order.
  */
-async function search(github, term, { keyword, limit, cache, warn }) {
+async function search(github, term, context) {
+  const { keyword, limit, cache, warn } = context;
   const q = query(term, keyword);
   if (!q || cache.has('limited')) return [];
   const signal = AbortSignal.timeout(6000);
   const items = [];
   try {
-    const { data } = await github('GET /search/repositories', {
-      q, per_page: Math.min(pageSize, limit), request: { signal },
-    });
-    if (data.incomplete_results) warn('GitHub returned a partial search page.');
-    for (const repo of data.items) {
+    const page = await repositories(github, q, Math.min(pageSize, limit), context, signal);
+    for (const repo of page) {
       if (cache.has('limited') || signal.aborted) break;
-      if (repo.private || repo.archived || repo.disabled || repo.fork) continue;
       const slug = repo.full_name;
       if (!/^[\w-]+\/[\w.-]+$/.test(slug)) continue;
       const id = slug.toLowerCase();
