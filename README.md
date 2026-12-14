@@ -22,9 +22,13 @@ npx skills add 3rd-Eden/agent-packages
 A package can describe a plugin system as a middleware stack. Give the agent five distinct public queries that cover the task, a synonym, a lower-level operation, an input or output, and a related tag or phrase. Quote each query separately.
 
 ```sh
-npx agent-packages "plugin system" "plugin manager" "middleware stack" "hook runner" "compose middleware" --prefer 3rdeden
+npx agent-packages "plugin system" "plugin manager" "middleware stack" "hook runner" "compose middleware" --intent "Run async hooks in registration order" --prefer 3rdeden
 npx agent-packages "CSS processing framework" "CSS preprocessor" "CSS transformations" "stylesheet processor" "CSS middleware" --prefer 3rdeden --json
 ```
+
+Use `--intent` to describe what the package must do. Give a detail that separates similar packages. The tool uses the task to rank eligible packages even with `--no-ai`. It keeps the task out of provider queries. Exact names and preferred matches keep their priority.
+
+The tool counts distinct task terms that the public phrases and aliases omit. It checks names, descriptions and all README passages it already read. It also checks word order in phrases such as “HTML to Markdown” and “Markdown from HTML”. More matches give a package a higher rank. Ties keep their previous order. A mention can describe a dependency or a limitation. Check the documentation before you choose a package.
 
 Use `--json` to see the matching README passage in `evidence`. Check that the passage describes an operation the package provides. A package can also mention an operation performed by one of its dependencies.
 
@@ -68,6 +72,7 @@ const report = await discover([
   'parallel task limit', 'promise concurrency', 'concurrency limiter',
   'throttle async functions', 'keywords:concurrency',
 ], {
+  intent: 'Limit concurrent uploads and preserve result order',
   prefer: ['alice', '@team'],
   verifiedOnly: true,
 });
@@ -190,7 +195,7 @@ The API also accepts a custom `judge({ intent, candidates, signal })`. Return up
 | `--no-enrich` | Disable automatic phrase and tag searches. The API option is `enrich: false`. |
 | `--readme-limit <count or all>` | Review all eligible candidates by default. Supply a count to limit the review or `0` to skip it. The API accepts a number or `readmeLimit: 'all'`. |
 | `--judge fm` | Explicitly request the local judge. |
-| `--intent <task>` | Describe the desired result for the judge. |
+| `--intent <task>` | Describe the task for local ranking and the optional judge. Use up to 1000 characters. |
 | `--verified-only` | Exclude unknown results. |
 | `--offline` | Skip providers without offline support. Use cached npm data and skip GitHub checks. |
 | `--json` | Print the complete report. |

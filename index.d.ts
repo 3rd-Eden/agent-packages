@@ -124,7 +124,7 @@ export interface JudgeInput {
 export interface DiscoverOptions {
   /** Replaces the default npm and GitHub providers. The order breaks ties. */
   providers?: readonly SearchProvider[];
-  /** Task description for the judge only, up to 1000 characters. */
+  /** Task for local ranking and the optional judge. Limit of 1000 characters. */
   intent?: string;
   /** Use the local Apple model for query expansion and judging when available. Defaults to true. */
   ai?: boolean;

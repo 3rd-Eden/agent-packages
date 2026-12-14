@@ -139,3 +139,58 @@ export function evidence(documents, phrases, alternates, stable) {
   const confirmed = alternates.length ? stable.filter(item => matches.get(item)?.covered) : [];
   return [primary.map(match => match.item), breadth.map(match => match.item), confirmed];
 }
+
+/** Words that usually connect the task to its requirements. */
+const connectors = new Set('a an the in on at for to with from by of and or using use into through across like'.split(' '));
+
+/**
+ * Keep conversion order in a single field or passage. Treat "B from A" as "A to B".
+ * @param {string} text - Task or package text.
+ * @returns {string[]} Normalized words and conversion pairs.
+ */
+function taskTerms(text) {
+  const tokens = words(text.toLowerCase()).filter(Boolean);
+  const terms = tokens.filter(word => !connectors.has(word)).map(stemmer);
+  for (let i = 1; i < tokens.length - 1; i++) {
+    const link = tokens[i];
+    if (link !== 'to' && link !== 'into' && link !== 'from') continue;
+    // Allow two-word formats such as "JSON Schema" on either side.
+    for (const left of tokens.slice(Math.max(0, i - 2), i)) {
+      for (const right of tokens.slice(i + 1, i + 3)) {
+        if (connectors.has(left) || connectors.has(right)) continue;
+        const [source, target] = link === 'from' ? [right, left] : [left, right];
+        terms.push(stemmer(source) + ' to ' + stemmer(target));
+      }
+    }
+  }
+  return terms;
+}
+
+/**
+ * Compare extra requirements with each passage. Count each term once and
+ * keep the original ranking for ties. Never add candidates or change evidence.
+ * @param {Entry[]} ranked - Eligible hits in public search order.
+ * @param {Map<Entry, string[]>} documents - Passages already read for ranking.
+ * @param {string[]} phrases - Public queries and aliases.
+ * @param {string} intent - Task supplied by the caller.
+ */
+export function rankIntent(ranked, documents, phrases, intent) {
+  const wanted = new Set(taskTerms(intent));
+  for (const phrase of phrases) for (const term of taskTerms(phrase)) wanted.delete(term);
+  if (!wanted.size) return;
+  /** @type {Map<Entry, number>} */
+  const scores = new Map();
+  for (const item of ranked) {
+    const matched = new Set();
+    for (const text of [item.name, item.description, ...(documents.get(item) ?? [])]) {
+      if (!text) continue;
+      // A limitation in a README can repeat every word of the task.
+      const positive = text.replace(/\b(?:no support for|does not support|unsupported)\b[^.!?]*/gi, '');
+      for (const term of taskTerms(positive)) {
+        if (wanted.has(term)) matched.add(term);
+      }
+    }
+    scores.set(item, matched.size);
+  }
+  ranked.sort((a, b) => (scores.get(b) ?? 0) - (scores.get(a) ?? 0));
+}

@@ -12,10 +12,12 @@ Before searching, check `AGENT_PACKAGES_PROFILE` or, if unset, `.agent-packages.
 
 Review maintainers, scopes and recurring contributors. Contributors are separate accounts that also receive search preference. Use `--profile .agent-packages.yml` to prefer them. Omit the flag if the environment already selects a profile. If setup fails or the profile is untrusted, explain why and search without it. Omit the flag and unset `AGENT_PACKAGES_PROFILE` for that command only.
 
+Use `--intent` to describe the desired result in one short sentence. Include a constraint that distinguishes suitable packages. Omit secrets and private identifiers.
+
 Quote five distinct public queries separately. Cover the task, a synonym, a lower-level operation, an input or output, and a related tag or phrase.
 
 ```sh
-npx agent-packages "stream CSV" "incremental CSV parser" "decode quoted fields" "rows from readable stream" "keywords:csv" --profile .agent-packages.yml --json
+npx agent-packages "stream CSV" "incremental CSV parser" "decode quoted fields" "rows from readable stream" "keywords:csv" --intent "Parse quoted fields across stream chunks" --profile .agent-packages.yml --json
 ```
 
 Check that each candidate's `evidence` describes what the package itself does. The passage can describe one of its dependencies. If unclear, read the candidate's README.
