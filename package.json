@@ -1,7 +1,7 @@
 {
   "name": "agent-packages",
   "version": "0.3.0",
-  "description": "Search npm and GitHub by what a package does. Rank dependencies and show coding agents which queries and README passages matched.",
+  "description": "Search npm and GitHub by capability from the CLI. Keep coding agents’ context small with ranked packages and short README excerpts.",
   "author": "Arnout Kazemier",
   "license": "MIT",
   "type": "module",
@@ -28,15 +28,16 @@
   "keywords": [
     "npm",
     "github",
+    "search",
+    "npm-search",
+    "github-search",
+    "package-search",
     "package-discovery",
-    "dependency-search",
+    "dependencies",
+    "cli",
     "coding-agents",
-    "javascript",
-    "typescript",
-    "readme",
-    "package-ranking",
-    "npm-registry",
-    "cli"
+    "agent-skills",
+    "context-window"
   ],
   "engines": {
     "node": ">=22.12.0",

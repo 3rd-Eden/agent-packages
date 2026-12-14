@@ -4,6 +4,9 @@
 
 import parseGit from 'git-url-parse';
 
+// A repository denial alone does not mean that the whole API quota is empty.
+const exhausted = Symbol('repository quota exhausted');
+
 /** Guidance for a rate-limited inspection or search. */
 export const rateLimitMessage = 'GitHub denied or limited requests. Check GITHUB_TOKEN or retry after the rate limit resets.';
 
@@ -37,6 +40,7 @@ export async function inspectRepository(repository, { cache }, github) {
   const key = repository.toLowerCase();
   try {
     if (!cache.has(key)) {
+      if (cache.has(exhausted)) return { status: 'unknown', reason: 'limited' };
       cache.set(key, github('GET /repos/{owner}/{repo}', {
         owner, repo, request: { signal: AbortSignal.timeout(6000) },
       }));
@@ -50,7 +54,10 @@ export async function inspectRepository(repository, { cache }, github) {
     }
     return { status: 'unknown' };
   } catch (error) {
-    const status = /** @type {{ status?: number }} */ (error)?.status;
+    const { status, response } = /** @type {{ status?: number, response?: { headers?: Record<string, string> } }} */ (error ?? {});
+    if ((status === 403 || status === 429) && response?.headers?.['x-ratelimit-remaining'] === '0') {
+      cache.set(exhausted, true);
+    }
     return { status: 'unknown', reason: status === 403 || status === 429 ? 'limited' : 'unavailable' };
   }
 }

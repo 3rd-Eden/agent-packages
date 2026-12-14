@@ -124,6 +124,10 @@ export interface JudgeInput {
 export interface DiscoverOptions {
   /** Replaces the default npm and GitHub providers. The order breaks ties. */
   providers?: readonly SearchProvider[];
+  /** Explicit mode sends only caller queries. It skips aliases, catalogs, expansion and judging. */
+  searchMode?: 'auto' | 'explicit';
+  /** Maximum ranked candidates to check. By default continue until the shortlist fills or candidates run out. */
+  verifyLimit?: number | 'all';
   /** Public task for search, ranking and the optional judge. Limit of 1000 characters. */
   intent?: string;
   /** Defaults to true. Set false to exclude intent from provider queries. The judge still receives the task. */
@@ -199,8 +203,40 @@ export interface Exclusion extends Identity {
 /** Outcome of a local model step. */
 export type ModelStatus = 'off' | 'unavailable' | 'skipped' | 'completed' | 'failed';
 
+export interface SearchDiagnostic {
+  code: 'SEARCH_FAILED' | 'CATALOG_FAILED' | 'INVALID_RECORD' | 'PROVIDER_WARNING' |
+    'PROVIDER_SKIPPED' | 'REGISTRY_CONFIG' | 'README_FAILED' | 'INSPECTION_FAILED' |
+    'VERIFY_LIMIT' | 'RATE_LIMITED' | 'OFFLINE_VERIFICATION' | 'MODEL_FAILED';
+  provider?: string;
+  query?: string;
+  owner?: string;
+  name?: string;
+  /** Whether another attempt could recover missing data. */
+  retryable: boolean;
+}
+
+export interface SearchStats {
+  /** Provider calls, including generated searches and separate registries. */
+  searches: number;
+  catalogs: number;
+  /** README hooks called. Inline documents require no request. */
+  documentRequests: number;
+  /** Ranked candidates before inspection. */
+  candidates: number;
+  /** Candidates checked, including providers with no inspection hook. */
+  checked: number;
+  /** Actual calls to provider inspection hooks. */
+  inspections: number;
+}
+
 /** Complete output of one discovery run. */
 export interface SearchReport {
+  /** False when an operation failed or a verification budget stopped the search early. */
+  complete: boolean;
+  /** Machine-readable issues. The query is the exact public phrase, including any keywords: prefix. */
+  diagnostics: SearchDiagnostic[];
+  /** Logical work performed by providers. These counts include cache hits and exclude transport retries. */
+  stats: SearchStats;
   /** Original terms followed by alternate phrases and provider tags. */
   queries: string[];
   /** Local model activity and the public search phrases it added. */

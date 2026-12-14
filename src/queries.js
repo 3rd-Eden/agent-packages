@@ -70,6 +70,16 @@ function expand(original, aliases) {
  */
 export function plan(queries, options) {
   const { limit = defaultLimit, readmeLimit, prefer = [], aliases = {}, intent, judge, ai } = options;
+  if (options.searchMode !== undefined && !['auto', 'explicit'].includes(options.searchMode)) {
+    throw new TypeError('Use auto or explicit for searchMode.');
+  }
+  if (options.searchMode === 'explicit' && (options.expandIntent || judge !== undefined)) {
+    throw new TypeError('Explicit search cannot expand intent or use a judge.');
+  }
+  const budget = options.verifyLimit;
+  if (budget !== undefined && budget !== 'all' && (!Number.isSafeInteger(budget) || budget < 1)) {
+    throw new RangeError('Use a positive integer or all for the verification limit.');
+  }
   if (!Array.isArray(queries) || !queries.length || queries.length > queryLimit || !queries.every(validTerm)) {
     throw new TypeError('Supply 1 to 8 search terms of 1 to 180 characters each.');
   }
@@ -105,7 +115,7 @@ export function plan(queries, options) {
     const term = raw.trim();
     if (!original.some(q => q.toLowerCase() === term.toLowerCase())) original.push(term);
   }
-  return { original, terms: expand(original, aliases), prefer: owners };
+  return { original, terms: options.searchMode === 'explicit' ? original : expand(original, aliases), prefer: owners };
 }
 
 /**

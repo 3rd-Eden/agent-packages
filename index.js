@@ -31,9 +31,10 @@ export async function discover(queries, options = {}) {
     intent, verifiedOnly = false, offline = process.env.npm_config_offline === 'true',
   } = options;
   const input = plan(queries, options);
+  const explicit = options.searchMode === 'explicit';
   const warnings = new Set();
   if (offline) warnings.add('Offline mode. Verification may be incomplete.');
-  const enabled = options.ai !== false && process.env.AGENT_PACKAGES_AI !== 'off';
+  const enabled = !explicit && options.ai !== false && process.env.AGENT_PACKAGES_AI !== 'off';
   const local = enabled && hasFM();
   const inactive = enabled ? 'unavailable' : 'off';
   const judge = options.judge ?? (local ? 'fm' : undefined);
@@ -42,13 +43,21 @@ export async function discover(queries, options = {}) {
     ? await suggest(input, warnings)
     : { expansion: local ? 'skipped' : inactive, phrases: [] };
   const terms = [...input.terms, ...expansion.phrases];
-  if (intent && options.expandIntent !== false && !offline) {
+  if (!explicit && intent && options.expandIntent !== false && !offline) {
     terms.push(...intentQuery({ ...input, terms }, intent));
   }
-  const search = await collect(providers, { ...input, terms }, { offline, enrich, warnings });
+  // Preferred identities can still affect local ranking in explicit mode.
+  const search = await collect(providers, { ...input, terms, prefer: explicit ? [] : input.prefer },
+    { offline, enrich: !explicit && enrich, warnings });
   const ranked = await rank(search, input, limit, readmeLimit, expansion.phrases, intent);
   const { ordered, status } = await rerank(ranked, { judge, intent: intent ?? input.original.join(' '), warnings });
-  const report = await verify(ordered, search.contexts, { limit, verifiedOnly, offline, warnings });
+  const { diagnostics, stats } = search;
+  const report = await verify(ordered, search, { limit, verifyLimit: options.verifyLimit, verifiedOnly, offline, warnings });
+  if (expansion.expansion === 'failed' || status === 'failed') {
+    diagnostics.push({ code: 'MODEL_FAILED', retryable: true });
+  }
+  const complete = diagnostics.every(issue => issue.code === 'OFFLINE_VERIFICATION' ||
+    (issue.code === 'PROVIDER_SKIPPED' && stats.searches > 0));
   const outcome = typeof judge === 'function' ? 'custom' : judge ? status : inactive;
-  return { queries: search.queries, ai: { ...expansion, judge: outcome }, ...report, warnings: [...warnings] };
+  return { complete, diagnostics, stats, queries: search.queries, ai: { ...expansion, judge: outcome }, ...report, warnings: [...warnings] };
 }
