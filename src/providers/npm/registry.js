@@ -1,14 +1,11 @@
-/** @file Search with the npm CLI and read release data with the npm registry client. */
+/** @file Use the same npm settings for search, documentation and verification. */
 /** @import { ProviderContext } from '../../../index.js' */
 
-import { execFile } from 'node:child_process';
 import { redactLog } from '@npmcli/redact';
 import Config from '@npmcli/config';
 import settings from '@npmcli/config/lib/definitions/index.js';
 import registry from 'npm-registry-fetch';
 import { dirname, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
-import { promisify } from 'node:util';
 
 /**
  * @typedef {object} RegistryHit
@@ -33,63 +30,6 @@ import { promisify } from 'node:util';
  * @property {string | { url: string, directory?: string }} [repository] - Published source location.
  */
 
-/** Run npm without a shell so each search term stays a single argument. */
-const run = promisify(execFile);
-
-/**
- * Run npm outside the project under review. Separate user input from CLI flags.
- *
- * @param {string[]} flags - Options controlled by the adapter.
- * @param {string} term - Public search term.
- * @param {boolean} offline - Restrict npm to the existing cache.
- * @returns {Promise<string>} Raw stdout for the operation's parser.
- */
-async function npmSearch(flags, term, offline) {
-  const options = ['search', '--json', '--ignore-scripts', '--no-update-notifier', '--fetch-retries=0', '--fetch-timeout=6000'];
-  if (offline) options.push('--offline');
-  const cli = process.env.npm_execpath;
-  let executable = 'npm';
-  if (cli?.endsWith('npm-cli.js')) {
-    executable = process.execPath;
-    options.unshift(cli);
-  }
-  const { stdout } = await run(executable, [...options, ...flags, '--', term], {
-    cwd: tmpdir(), timeout: 10000, maxBuffer: 4 * 1024 * 1024,
-  });
-  return stdout;
-}
-
-/**
- * Read a search page. If npm redacts part of the JSON, keep only complete records.
- *
- * @param {string} term - Public term in npm search syntax.
- * @param {ProviderContext & { limit: number, from?: number }} options - Search page and warning handler.
- * @returns {Promise<RegistryHit[]>} Search records in registry order.
- * @throws {SyntaxError} If no complete records can be recovered.
- */
-export async function searchPage(term, { offline, from, limit, warn }) {
-  const flags = [`--searchlimit=${limit}`];
-  if (from) flags.push(`--searchopts=from=${from}`);
-  const stdout = await npmSearch(flags, term, offline);
-  try {
-    return JSON.parse(stdout);
-  } catch (error) {
-    if (!stdout.trim().startsWith('[') || !stdout.trim().endsWith(']')) throw error;
-    const records = [];
-    for (const line of stdout.split('\n')) {
-      if (!line.startsWith('{')) continue;
-      try {
-        records.push(JSON.parse(line));
-      } catch {
-        // A redacted record has no reliable identity.
-      }
-    }
-    if (!records.length) throw error;
-    warn('npm returned incomplete search data. Some packages may be missing.');
-    return records;
-  }
-}
-
 /**
  * @typedef {{
  *   name: string, versions: Record<string, Manifest>, 'dist-tags'?: { latest?: string },
@@ -108,7 +48,7 @@ const registryKeys = new Set([
 ]);
 
 /**
- * Load user and global npm settings outside the project. Limit flattening to
+ * Load project, user and global npm settings. Limit flattening to
  * registry settings so npm lifecycle defaults cannot change the host environment.
  */
 async function registryOptions() {
@@ -116,7 +56,7 @@ async function registryOptions() {
   const npmPath = cli?.endsWith('npm-cli.js') ? resolve(dirname(cli), '..')
     : resolve(dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm' : '../lib/node_modules/npm');
   const config = new Config({
-    ...settings, npmPath, cwd: tmpdir(), env: { ...process.env }, argv: [],
+    ...settings, npmPath, cwd: process.cwd(), env: { ...process.env }, argv: [],
     flatten(data, target) {
       const network = Object.entries(data).filter(([key]) =>
         key.startsWith('//') || key.endsWith(':registry') || registryKeys.has(key));
@@ -124,7 +64,92 @@ async function registryOptions() {
     },
   });
   await config.load();
+  for (const { loadError } of config.data.values()) {
+    if (loadError && /** @type {NodeJS.ErrnoException} */ (loadError).code !== 'ENOENT') throw loadError;
+  }
   return config.flat;
+}
+
+/**
+ * @param {Pick<ProviderContext, 'cache' | 'offline'>} context - Shared npm session.
+ */
+async function optionsFor({ cache, offline }) {
+  if (!cache.has(configuration)) cache.set(configuration, registryOptions());
+  const config = /** @type {Awaited<ReturnType<typeof registryOptions>>} */ (await cache.get(configuration));
+  return {
+    ...config, registry: String(config.registry), headers: { accept: 'application/json' },
+    offline: offline || config.offline, fetchRetries: 0, timeout: 6000,
+  };
+}
+
+/** @param {string} address - npm registry base URL, including any path prefix. */
+function endpoint(address) {
+  const url = new URL(address);
+  if (!['http:', 'https:'].includes(url.protocol) || url.search || url.hash) {
+    throw new Error('Invalid npm registry URL.');
+  }
+  url.pathname = url.pathname.replace(/\/+$/, '') + '/';
+  return url.href;
+}
+
+/**
+ * Give each registry its own search pages and follow-up queries. Keep the
+ * same cache and credentials for the entire npm session.
+ * @param {ProviderContext} context - Shared npm session.
+ */
+export async function registryContexts(context) {
+  const options = await optionsFor(context);
+  const addresses = new Set([endpoint(options.registry)]);
+  for (const [key, value] of Object.entries(options)) {
+    if (key.startsWith('@') && key.endsWith(':registry')) {
+      try {
+        addresses.add(endpoint(String(value)));
+      } catch {
+        context.warn('Skipped an invalid scoped registry URL.');
+      }
+    }
+  }
+  return [...addresses].map(address => ({ ...context, address }));
+}
+
+/**
+ * Use the npm search endpoint and its standard ranking weights. Accept a
+ * release only from the registry npm would use to install that package.
+ * @param {string} term - Search text or owner filter.
+ * @param {ProviderContext & { address?: string, limit: number, from?: number }} context - Search page.
+ */
+export async function searchPage(term, context) {
+  const options = await optionsFor(context);
+  const address = context.address ?? endpoint(options.registry);
+  const { limit, from = 0 } = context;
+  /** @param {string} name - Package or scope probe. */
+  function belongs(name) {
+    try {
+      return endpoint(registry.pickRegistry(name, options)) === address;
+    } catch {
+      return false;
+    }
+  }
+  // Keep explicit scope and package lookups on their npm registry.
+  if (/^@[\w.-]+(?:\/[\w.~-]+)?$/.test(term) && !belongs(term.includes('/') ? term : term + '/pkg')) {
+    return { hits: [], full: false };
+  }
+  const query = { text: term.toLowerCase(), size: limit, from, quality: 0.65, popularity: 0.98, maintenance: 0.5 };
+  const page = /** @type {{ objects: { package: RegistryHit }[] }} */ (await registry.json('-/v1/search', {
+    ...options, registry: address, query,
+  }));
+  if (!Array.isArray(page.objects)) throw new Error('Invalid registry search response.');
+  const hits = [];
+  for (const record of page.objects.slice(0, limit)) {
+    const pkg = record?.package;
+    if (typeof pkg?.name !== 'string' || typeof pkg.version !== 'string') {
+      context.warn('npm returned incomplete search data. Some packages may be missing.');
+    } else if (belongs(pkg.name)) {
+      if (typeof pkg.description === 'string') pkg.description = redactLog(pkg.description);
+      hits.push(pkg);
+    }
+  }
+  return { hits, full: page.objects.length >= limit };
 }
 
 /**
@@ -140,12 +165,7 @@ async function registryOptions() {
 export async function view(name, version, { cache, offline }, signal) {
   const key = 'release:' + name + '@' + version;
   if (cache.has(key)) return /** @type {Manifest} */ (cache.get(key));
-  if (!cache.has(configuration)) cache.set(configuration, registryOptions());
-  const config = /** @type {Awaited<ReturnType<typeof registryOptions>>} */ (await cache.get(configuration));
-  const options = {
-    ...config, spec: name, headers: { accept: 'application/json' },
-    offline: offline || config.offline, fetchRetries: 0, timeout: 6000, signal,
-  };
+  const options = { ...await optionsFor({ cache, offline }), spec: name, signal };
   const doc = /** @type {PackageDocument} */ (await registry.json(name.replace('/', '%2f'), options));
   const exact = version === 'latest' ? doc['dist-tags']?.latest : version;
   const pkg = exact && doc.versions?.[exact];

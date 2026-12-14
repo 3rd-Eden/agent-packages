@@ -1,4 +1,4 @@
-/** @file Exercise the installed npm client, CLI and discovery API against a local registry. */
+/** @file Exercise the npm registry client, CLI and discovery API against a local registry. */
 
 import './fixtures/no-ai.js';
 import assert from 'node:assert/strict';
@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { view } from '../src/providers/npm/registry.js';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -224,22 +224,11 @@ test('keep both a preferred registry and a middleware implementation alongside a
   assert.deepEqual(results.map(p => p.name), ['shrubbery', 'supply', 'public']);
 });
 
-test('keep valid npm records after redaction and reject malformed version metadata', async t => {
-  await registry(t, new Map(), {}, { invalid: { version: '1.0.0' } });
-  const executable = join(process.env.npm_config_cache, 'npm-cli.js');
-  process.env.npm_execpath = executable;
-  await writeFile(executable, `
-    /** @file Reproduce the npm output format when secret redaction breaks a record. */
-    if (process.argv[2] === 'search') {
-      console.log('[');
-      console.log('{"name":"broken","sanitized_name":***@test/pkg"}');
-      console.log(',');
-      console.log('{"name":"valid","version":"1.2.3"}');
-      console.log(',');
-      console.log('{"name":"invalid","version":"2.0.0"}');
-      console.log(']');
-    } else throw new Error('Unexpected npm command');
-  `);
+test('keep complete search records and reject inconsistent version metadata', async t => {
+  await registry(t, new Map([['sample', [
+    { name: 'broken', version: null, description: 'sanitized_name' },
+    { name: 'valid' }, { name: 'invalid', version: '2.0.0' },
+  ]]]), {}, { invalid: { version: '1.0.0' } });
   const { results, excluded, warnings } = await discover(['sample'], {
     providers: [npmProvider({ github })], enrich: false,
   });
@@ -276,6 +265,79 @@ test('use scoped npm credentials and reuse the exact release offline', async t =
   assert.deepEqual(seen, [['/custom/@team%2fpkg', 'Bearer fixture-token']]);
   assert.deepEqual(requests, []);
   assert.deepEqual({ ...process.env }, env);
+});
+
+test('search each project registry once and isolate credentials, metadata and follow-up tags', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'registry-project-'));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  const requests = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const [, base, ...parts] = url.pathname.split('/');
+    const path = decodeURIComponent(parts.join('/'));
+    const term = url.searchParams.get('text');
+    requests.push({ base, path, term, auth: req.headers.authorization });
+    res.setHeader('content-type', 'application/json');
+    res.setHeader('cache-control', 'public, max-age=300');
+    if (base === 'down') return res.writeHead(503).end('{}');
+    if (path === '-/v1/search') {
+      const names = base === 'main'
+        ? ['widget', '@team/widget', ...Array.from({ length: 58 }, (_, i) => 'noise-' + i)]
+        : ['@team/widget', '@tools/widget', 'widget'];
+      const objects = ['widget', '@team/widget', '@tools'].includes(term) ? names.map(name => ({
+        package: { name, version: base === 'main' ? '1.0.0' : '2.0.0', keywords: [base + '-tag'] },
+      })) : [];
+      return res.end(JSON.stringify({ objects, total: objects.length }));
+    }
+    const version = base === 'main' ? '1.0.0' : '2.0.0';
+    res.end(JSON.stringify({ name: path, versions: { [version]: { name: path, version } } }));
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const host = '//127.0.0.1:' + server.address().port;
+  await writeFile(join(cwd, 'package.json'), '{}');
+  await writeFile(join(cwd, '.npmrc'), [
+    'registry=http:' + host + '/main/', '@team:registry=http:' + host + '/private/',
+    '@tools:registry=http:' + host + '/private', '@offline:registry=http:' + host + '/down/',
+  ].join('\n'));
+  const child = join(cwd, 'src');
+  await mkdir(child);
+  const env = {
+    ...process.env, npm_config_cache: join(cwd, 'cache'), npm_config_userconfig: join(cwd, 'user.npmrc'),
+    npm_config_globalconfig: join(cwd, 'global.npmrc'),
+  };
+  delete env.npm_config_registry;
+  delete env.NPM_CONFIG_REGISTRY;
+  await writeFile(env.npm_config_userconfig, [
+    'registry=http:' + host + '/unused/', host + '/main/:_authToken=main-token',
+    host + '/private/:_authToken=private-token',
+  ].join('\n'));
+  const args = [cli, 'widget', '--provider', 'npm', '--json', '--no-ai'];
+  const { stdout } = await run(process.execPath, args, { cwd: child, env });
+  const { results, warnings } = JSON.parse(stdout);
+  assert.ok(warnings.some(w => w.includes('failed')));
+  assert.doesNotMatch(stdout, /private-token|main-token|127\.0\.0\.1/);
+  assert.equal(results.find(r => r.name === 'widget').version, '1.0.0');
+  assert.equal(results.find(r => r.name === '@team/widget').version, '2.0.0');
+  assert.equal(results.find(r => r.name === '@tools/widget').version, '2.0.0');
+  assert.deepEqual(requests.filter(r => r.term === 'widget').map(r => r.base).sort(), ['down', 'main', 'private']);
+  for (const { base, path, term, auth } of requests) {
+    assert.equal(auth, base === 'down' ? undefined : 'Bearer ' + base + '-token');
+    if (term?.startsWith('keywords:')) assert.equal(term, 'keywords:' + base + '-tag');
+    if (!term) assert.equal(base, path.startsWith('@') ? 'private' : 'main');
+  }
+  assert.ok(requests.some(r => r.term === 'keywords:private-tag'));
+  assert.ok(requests.some(r => r.term === 'keywords:main-tag'));
+  const count = requests.length;
+  const cached = await run(process.execPath, [...args, '--offline'], { cwd: child, env });
+  assert.deepEqual(JSON.parse(cached.stdout).results, results);
+  assert.equal(requests.length, count);
+  await run(process.execPath, [
+    cli, '@team/widget', '--prefer', '@tools', '--provider', 'npm', '--no-enrich', '--no-ai',
+  ], { cwd: child, env });
+  assert.deepEqual(requests.slice(count).filter(r => r.term).map(r => [r.base, r.term]).sort(),
+    [['private', '@team/widget'], ['private', '@tools']]);
 });
 
 test('load owner preferences and aliases from the CLI, including offline', async t => {

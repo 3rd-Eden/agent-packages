@@ -5,6 +5,7 @@
 
 import pLimit from 'p-limit';
 import { search as npmSearch } from './providers/npm/index.js';
+import { registryContexts } from './providers/npm/registry.js';
 import { workspaceHits } from './providers/github/workspaces.js';
 import { alternatives, completions } from './expand.js';
 import { field } from './text.js';
@@ -165,7 +166,16 @@ export async function collect(providers, plan, { offline, enrich, warnings }) {
   }
   const native = enrich && !offline && plan.terms.length < queryLimit
     ? completions(plan.original) : Promise.resolve(new Map());
-  const batches = await Promise.all(Object.values(contexts).map(session => searchProvider(session, plan, enrich, native)));
+  const batches = await Promise.all(Object.values(contexts).map(async session => {
+    if (session.provider.search !== npmSearch) return searchProvider(session, plan, enrich, native);
+    const registries = await registryContexts(session.context).catch(() => {
+      session.context.warn('Could not load npm registry settings. Check your npm configuration.');
+      return [];
+    });
+    const pages = await Promise.all(registries.map(context =>
+      searchProvider({ ...session, context }, plan, enrich, native)));
+    return pages.flat();
+  }));
   // A workspace contributes one GitHub vote per matching query. The npm
   // release supplies metadata and verification without an extra vote.
   const github = batches[providers.findIndex(provider => provider.id === 'github')];

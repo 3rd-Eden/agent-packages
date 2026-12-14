@@ -70,7 +70,10 @@ export async function registry(t, fixtures = new Map(), readmes = {}, releases =
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const env = process.env;
-  process.env = { ...env, npm_config_cache: cache, npm_config_registry: `http://127.0.0.1:${server.address().port}/` };
+  process.env = {
+    ...env, npm_config_cache: cache, npm_config_registry: `http://127.0.0.1:${server.address().port}/`,
+    npm_config_userconfig: join(cache, 'user.npmrc'), npm_config_globalconfig: join(cache, 'global.npmrc'),
+  };
   delete process.env.AGENT_PACKAGES_PROFILE;
   t.after(async () => {
     process.env = env;

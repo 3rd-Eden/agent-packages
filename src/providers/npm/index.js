@@ -41,8 +41,8 @@ function release(pkg) {
  */
 export async function search(term, context) {
   const query = context.keyword ? 'keywords:' + term : term;
-  const page = await searchPage(query, context);
-  return page.map(release).filter(pkg => pkg !== undefined);
+  const { hits } = await searchPage(query, context);
+  return hits.map(release).filter(pkg => pkg !== undefined);
 }
 
 /**
@@ -59,17 +59,17 @@ async function catalog(identity, context) {
   const pages = scope ? 1 : 4;
   for (let i = 0; i < pages; i++) {
     const page = await searchPage(term, { ...context, limit: pageSize, from: i * pageSize }).catch(() => null);
-    if (!Array.isArray(page)) {
+    if (!page) {
       context.warn('Incomplete package search for ' + identity + '. Check registry access or the offline cache.');
       break;
     }
     const previous = packages.size;
-    for (const raw of page) {
+    for (const raw of page.hits) {
       const pkg = release(raw);
       if (pkg?.owners.includes(identity)) packages.set(pkg.id, pkg);
     }
-    if (page.length < pageSize) break;
-    if (previous === packages.size || i + 1 === pages) {
+    if (!page.full) break;
+    if ((page.hits.length && previous === packages.size) || i + 1 === pages) {
       context.warn('The search limit may omit packages from ' + identity + '.');
       break;
     }
@@ -81,7 +81,7 @@ async function catalog(identity, context) {
  * Create an npm provider with GitHub repository checks.
  *
  * @param {Pick<DiscoverOptions, 'github'>} [options] - Custom Octokit request function.
- * @returns {SearchProvider} An adapter for the installed npm client.
+ * @returns {SearchProvider} An adapter for the configured npm registries.
  * @example
  * const providers = [npmProvider(), localDirectory];
  */

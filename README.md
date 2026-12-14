@@ -26,7 +26,7 @@ Use `--prefer` to search an owner's catalog even when the public search misses a
 
 ### GitHub and npm
 
-By default, the CLI and API search both sources. Use public terms because both services receive them. To select a single source, pass `--provider npm` or `--provider github`. The npm provider still checks GitHub repository status when online.
+By default, the CLI and API search both sources. Use public terms because GitHub and each configured npm registry can receive them. To select a single source, pass `--provider npm` or `--provider github`. The npm provider still checks GitHub repository status when online.
 
 ```sh
 npx agent-packages "middleware stack" "compose middleware" --provider npm --provider github --json
@@ -134,7 +134,7 @@ npx agent-packages "parallel tasks" "keywords:concurrency" --provider npm --prov
 
 ### Search and ranking
 
-1. Search each provider with the caller's terms and aliases. The local model can add up to two public phrases. Each provider can then search up to three related phrases and up to two frequent tags from its own public hits. Related phrases take priority over tags. The total limit is eight searches per provider. Filter-only searches skip automatic enrichment. Catalogs and tag results cannot trigger more searches.
+1. Search each provider with the caller's terms and aliases. The local model can add up to two public phrases. Each provider can then search up to three related phrases and up to two frequent tags from its own public hits. Related phrases take priority over tags. The limit is eight searches per provider or per distinct npm registry. Filter-only searches skip automatic enrichment. Catalogs and tag results cannot trigger more searches.
 2. Merge releases by provider and ID. Use the best position per package and query across providers. Rank names and descriptions with MiniSearch. Use this preliminary order to select documents.
 3. Queue eligible candidates for README review without a default count limit. Start with exact names, up to six owner candidates and the leading hit from each caller page. Give priority to strong metadata matches from caller searches and searches without model phrases. Then consider automatic page leaders and alternate results from distinct repositories. Review the remaining candidates in preliminary rank order. Each merged package uses one place. Filter-only searches skip this step.
 4. Parse the first 32,768 characters of each README with Marked. Index up to 100 distinct passages from paragraphs, list items and code examples. Skip navigation links, images and installation commands. Compare word forms and adjacent pairs across all the requested phrases.
@@ -209,9 +209,19 @@ The JSON report includes `queries`, `ai`, `results`, `excluded` and `warnings`. 
 
 The CLI prints compact tab-separated results and sends warnings and exclusions to stderr. Exit 0 means at least one result, 1 means no results and 2 means invalid input. A partial failure can produce results and warnings together.
 
-The npm provider searches a maintainer separately for up to four pages of 250 releases. Scope queries use one page and check the exact prefix. It checks the exact published version with `npm-registry-fetch`, rejects deprecated releases and checks GitHub repository status. Both archived and disabled flags must be false for verification. A verified repository still needs an API, license and compatibility review.
+The npm provider searches a maintainer separately on each registry for up to four pages of 250 releases. Scope queries use one page and check the exact prefix. It checks the exact published version with `npm-registry-fetch`, rejects deprecated releases and checks GitHub repository status. Both archived and disabled flags must be false for verification. A verified repository still needs an API, license and compatibility review.
 
-The npm provider runs `npm search` for search pages. It reads release data directly with `npm-registry-fetch` and loads npm settings with `@npmcli/config`. Both use the system temporary directory as the working directory. They use user and global npm settings, including scoped registries, credentials and the npm cache.
+The npm provider uses `@npmcli/config` and `npm-registry-fetch` for searches and release data. It reads npm settings from the current project, user and global configuration files. Environment variables take precedence. Run the command in a trusted project because its `.npmrc` can set registry URLs and reference environment variables.
+
+For example, the following project configuration sends general queries to two registries. Both scopes share one search on the second registry.
+
+```ini
+registry=https://packages.example.com/npm/
+@team:registry=https://packages.example.com/internal/
+@tools:registry=https://packages.example.com/internal/
+```
+
+Each registry has its own results page and follow-up queries. Terms learned from one registry stay on that registry. The npm provider sends an explicit scope or scoped package name only to its configured registry. It accepts a hit only from the registry npm selects for that package. A registry must support `/-/v1/search` for discovery. If a search fails, the report includes a warning and keeps results from the other registries.
 
 The CLI uses `GITHUB_TOKEN` when set. For more frequent searches, supply a token with read access to public repositories. The API accepts an Octokit request function as `github` on `discover` or on each explicit provider factory. With an authorization header in the Octokit defaults, GraphQL fetches public repositories and their root manifests in one request per query. REST handles truncated manifests, workspace files, READMEs and repository verification. Anonymous searches use REST. If GitHub reports an exhausted GraphQL primary quota, the provider uses REST search for the rest of that run. It stops repository searches on secondary throttling or access denial. See [GitHub rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api).
 
