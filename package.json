@@ -1,6 +1,6 @@
 {
   "name": "agent-packages",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Find packages by capability across npm, GitHub and custom providers. Rank and verify results for coding agents.",
   "author": "Arnout Kazemier",
   "license": "MIT",
