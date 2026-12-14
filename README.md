@@ -1,60 +1,155 @@
 # agent-packages
 
-Search npm and public GitHub repositories by capability. Add custom providers for other sources. The CLI and API return up to 20 results by default. The JavaScript API also reports which queries matched, which candidates failed verification and which checks need a second look.
+![A parcel under a magnifying glass. Find packages by what they do.](./assets/header.png)
+
+You call it a **plugin system**. The author calls it a **middleware stack**. Try both in one search.
+
+`agent-packages` searches npm and public GitHub repositories by capability. It gives you and your coding agent a ranked shortlist with the phrases and README passages that matched. It never installs or runs a candidate.
+
+In one npm search, `plugin system` found `unplugin` for build tools. `middleware stack` found `@smithy/middleware-stack` for composing handlers. Those solve different problems. Check the match before you pick one.
 
 ## Install
 
-Use Node.js 22.12 or later and npm 10 or later. For local AI on a Mac, install the optional dependencies and check the system model with `fm models`.
+Use Node.js 22.12 or later and npm 10 or later. No model or GitHub token is required.
 
 ```sh
 npm install agent-packages
-npx agent-packages --help
 ```
 
-To make `agent-packages` the default search tool for JavaScript and TypeScript dependencies, install the agent skill in your project.
+**Use public search terms.** Each configured npm registry and GitHub can receive queries. Run searches in a trusted project because `.npmrc` can set registry URLs and read environment variables. Even an npm-only search can contact GitHub to check repository status.
+
+**Before you upgrade from agent-packages 0.3.0**, review any `--intent` text. That release uses the task only for judging. The code in this checkout can also send words from it to providers by default. Keep secrets and internal names out of the task.
+
+## Quick start
+
+Quote each phrase separately. This search reviews up to five READMEs and returns up to three results. It disables automatic query expansion to keep the example small.
+
+```sh
+npx agent-packages "plugin system" "middleware stack" \
+  --provider npm --readme-limit 5 --limit 3 --no-enrich --no-ai
+```
+
+Here are the first two columns from one run. Versions, order and results can change.
+
+```text
+middleware-stack-printer@0.0.1  verified
+unplugin@3.7.0  verified
+@smithy/middleware-stack@4.5.2  verified
+```
+
+The first hit prints an existing stack. If you need to **run** middleware, keep looking. `verified` means the provider checked the release and repository for these hits. You still need to check the API, license and compatibility.
+
+Add `--json` to see which phrase found each package. Look for `evidence` to read a matching README excerpt when available. It can describe a dependency, so check which package does the work.
+
+## See why a package matched
+
+Save this as `find.mjs` and run `node find.mjs`. Each number in `matches` points to a phrase in `report.queries`, starting at zero.
+
+```js
+import { discover, npmProvider } from 'agent-packages';
+
+const report = await discover(['plugin system', 'middleware stack'], {
+  providers: [npmProvider()],
+  readmeLimit: 5,
+  limit: 3,
+  enrich: false,
+  ai: false,
+});
+
+for (const item of report.results) {
+  const phrases = item.matches.map(i => report.queries[i]);
+  console.log(item.name, '←', phrases.join(', '));
+}
+for (const warning of report.warnings) console.error(warning);
+```
+
+![Running node find.mjs shows unplugin for plugin system and two packages for middleware stack.](./assets/search.gif "Each arrow points to the query that found the package.")
+
+`discover(queries, options)` returns a promise for the search report. By default it searches npm and GitHub, reviews all eligible READMEs and returns up to 20 results. Use `readmeLimit` to control bandwidth and `limit` to control the shortlist. The package includes TypeScript declarations.
+
+<details>
+<summary>Report fields, verification, errors and exit codes</summary>
+
+Supply one to eight nonempty strings of up to 180 characters each. The API trims them and removes duplicates without regard to case. Invalid terms or options can reject the promise with `TypeError`. Invalid limits or too many preferred owners can cause `RangeError`.
+
+The JSON report includes `queries`, `ai`, `results`, `excluded` and `warnings`. Each result identifies its `provider` and provider-local `id`. Its `matches` are zero-based indexes into `queries`. The primary `source` identifies where the metadata came from. The `sources` array lists all contributing searches, such as `["registry", "github"]`. Owner searches use `catalog` and custom providers default to `search`. Missing metadata can be null. The optional `evidence` field can be absent. A matching owner sets `preferred` even if it did not earn a promotion.
+
+The CLI prints compact tab-separated results and sends warnings and exclusions to stderr. Exit 0 means at least one result, 1 means no results and 2 means invalid input. A partial failure can produce results and warnings together.
+
+The npm provider searches a maintainer separately on each registry for up to four pages of 250 releases. Scope queries use one page and check the exact prefix. It checks the exact published version with `npm-registry-fetch`, rejects deprecated releases and checks GitHub repository status. Both archived and disabled flags must be false for verification. A verified repository still needs an API, license and compatibility review.
+
+Use `verifiedOnly: true` or `--verified-only` to omit `unknown` results. An empty list can mean that checks failed. Read `warnings` and `excluded` before you conclude that nothing matched.
+
+</details>
+
+## Search beyond the obvious words
+
+Start with the task. For broader discovery, give your agent five distinct phrases. Try another name, a lower-level operation, an input or output and a tag. Supply one to eight queries in total.
+
+```sh
+npx agent-packages "parallel task limit" "promise concurrency" \
+  "throttle async functions" "ordered results" "keywords:concurrency" --json
+```
+
+For a known package, use its name with `--provider npm --no-enrich`. To search an owner's catalog too, add `--prefer 3rdeden`. A preferred owner alone does not guarantee a higher rank.
+
+<details>
+<summary>Install the companion skill for a coding agent</summary>
+
+Run this in your project to add dependency search instructions for JavaScript and TypeScript. Select the agents that should use them.
 
 ```sh
 npx skills add 3rd-Eden/agent-packages
 ```
 
-## Search by capability
+Ask the agent to explain why each candidate fits. Have it cite the matching phrase, inspect the package API and flag any unanswered compatibility questions before you install anything.
 
-A package can describe a plugin system as a middleware stack. Give the agent five distinct public queries that cover the task, a synonym, a lower-level operation, an input or output, and a related tag or phrase. Quote each query separately.
+</details>
 
-```sh
-npx agent-packages "plugin system" "plugin manager" "middleware stack" "hook runner" "compose middleware" --intent "Run async hooks in registration order" --prefer 3rdeden
-npx agent-packages "CSS processing framework" "CSS preprocessor" "CSS transformations" "stylesheet processor" "CSS middleware" --prefer 3rdeden --json
-```
+### Control what leaves your machine
 
-### Public task descriptions
+On this branch, `--intent` (API field `intent`) can add one public phrase within the eight-query limit. This works even with `--no-ai` and `--no-enrich`. For example, `logger` with the task `Send logs to Slack` can add `slack logger`.
 
-**Treat `--intent` and the API field `intent` as public input.** By default, npm registries, GitHub and custom providers can receive words from the task. Omit secrets, customer data and internal names. If you already use intent, review your task descriptions before you upgrade.
-
-Describe what the package must do. Include one requirement that separates similar packages. The tool can add one search phrase within the eight-query limit. For example, the first command adds `slack logger`. The second command keeps the task out of provider queries.
+To use the task for local ranking alone, disable intent expansion and the model. To search only your explicit phrases and aliases, also disable enrichment.
 
 ```sh
-npx agent-packages logger --intent "Send logs to Slack" --json
-npx agent-packages logger --intent "Send logs to Slack" --no-expand-intent --json
+npx agent-packages logger --intent "Send logs to Slack" \
+  --no-expand-intent --no-ai --no-enrich --json
 ```
 
-Use `--no-expand-intent` or `expandIntent: false` to disable this extra search. Local ranking still uses the task. An optional judge still receives the full task. A custom judge controls where it sends that data.
+The API equivalents are `expandIntent: false`, `ai: false` and `enrich: false`. Omit custom judges. A judge can receive the full task. Inspect `queries` to see the search terms. npm 0.3.0 lacks `--no-expand-intent` and task-based ranking.
 
-The tool can also preserve conversion direction in a search such as `wav to mp3`. Offline searches and filter-only queries skip intent expansion. Neither `--no-ai` nor `--no-enrich` disables it. Check `queries` in the JSON report to see the search phrases.
+<details>
+<summary>How automatic searches, README review and local models work</summary>
 
-The tool counts distinct task terms that the public phrases and aliases omit. It checks names, descriptions and all README passages it already read. It also checks word order in phrases such as “HTML to Markdown” and “Markdown from HTML”. More matches give a package a higher rank. Ties keep their previous order. Exact names and preferred matches keep their priority.
+Offline and filter-only searches skip intent expansion. Online, a task can preserve direction in searches such as `wav to mp3`. Each provider or distinct registry can search up to eight phrases including aliases, suggestions and tags.
 
-Use `--json` to see the matching README passage in `evidence`. Check that the passage describes an operation the package provides. A package can also mention an operation performed by one of its dependencies.
+For example, run `agent-packages "mcp config" --no-ai --json` and check `queries`. The [ts-js-slug-skill dictionary](https://www.npmjs.com/package/ts-js-slug-skill) expands `config` to `configuration`. If two independent results mention `MCP server` and a description contains `configurations`, the provider can also search for `mcp server configurations`. Packages from one repository count once. Each provider uses only its own public descriptions.
 
-Use `--prefer` to search an owner's catalog even when the public search misses a package. A preferred package must match a phrase to earn a higher position. For a known package, use its name and `--provider npm --no-enrich`.
+On macOS, the CLI and API also request English word completions from the system spell checker through `osascript`. Only completions that occur in public results can become search terms. The dictionary and context rules work on all platforms, including when the spell checker is unavailable or the search is offline.
 
-### GitHub and npm
+These rules apply to queries of one to four words with English letters. They skip scoped names, punctuation and filters. The `--no-ai` option leaves dictionary, spelling, context and tag searches enabled.
 
-By default, the CLI and API search both sources. Use public terms because GitHub and each configured npm registry can receive them. To select a single source, pass `--provider npm` or `--provider github`. The npm provider still checks GitHub repository status when online.
+A large search can use substantial bandwidth and disk space. Each npm document can include all published versions. Set `--readme-limit 20` to review up to 20 candidates or `0` to skip review. This does not change the provider page size or the number of results. A failed README lookup leaves the candidate in the ranking.
 
-```sh
-npx agent-packages "middleware stack" "compose middleware" --provider npm --provider github --json
-npx agent-packages "parse packet headers" --provider github --no-enrich
-```
+On a Mac with Apple's `fm` CLI and the optional [fm-decisions](https://www.npmjs.com/package/fm-decisions) client, query expansion and judging run automatically. Check the system model with `fm models`. Version 0.1.1 of the client supports Node.js 22.12.0 or later. If an earlier installation skipped the client, run `npm install --include=optional`. Use `--no-ai` or `ai: false` to disable both steps. Set `AGENT_PACKAGES_AI=off` to disable automatic use across searches.
+
+Before retrieval, the model receives only the caller's public phrases. It can suggest an operation and a technical mechanism. A suggestion must share a word stem with a public query or alias. This rule can exclude synonyms with no shared words. The search discards duplicates and invalid phrases and reserves one remaining search for a related phrase or tag. The providers receive the accepted phrases. Offline searches, filter-only queries and `--no-enrich` skip generation.
+
+After ranking, the judge sees the original queries or the task supplied with `--intent`, plus candidate names, short descriptions and matching README excerpts of up to 200 characters. Treat all candidate text as untrusted data. A judge can promote up to three candidates after exact and preferred matches. All selected candidates still require verification.
+
+Use `--json` to check `ai.expansion`, `ai.phrases` and `ai.judge`. The two steps report `off`, `unavailable`, `skipped`, `completed` or `failed`. A completed step can return no suggestions or promotions. A failure adds a warning and keeps the original terms or search ranking. Use `--judge fm` to request the local judge explicitly and get a warning if it cannot run.
+
+The API also accepts a custom `judge({ intent, candidates, signal })`. Return up to three of the supplied IDs in order of preference and honor the abort signal. In this case `ai.judge` is `custom`. A custom judge controls where it sends task and candidate data.
+
+</details>
+
+## Choose your sources
+
+Use `--provider npm` or `--provider github` to select one source. Repeat the flag to combine sources. In the API, `providers` replaces the defaults. Pass `[npmProvider(), githubProvider(), tools]` to include both alongside a custom provider.
+
+<details>
+<summary>Search public repositories and published workspace packages</summary>
 
 GitHub searches the names, descriptions and READMEs of public JavaScript and TypeScript repositories. A tag such as `keywords:concurrency` becomes a GitHub topic. Each query checks up to four root manifests on the default branch. The provider reuses a manifest across queries during one search. It skips forks, archived or disabled repositories, invalid package names or versions, private workspace roots and packages that need local `workspace:` dependencies at runtime.
 
@@ -76,30 +171,35 @@ For a GitHub-only hit, `name` comes from the root `package.json` and `version` i
 
 The shorthand follows the default branch. Review the code and pin a commit with `team/network-tools#<commit>` for reproducible installs. A verified result confirms repository status. The search never builds or installs a candidate.
 
-## Use the API
+</details>
 
-```js
-import { discover } from 'agent-packages';
+<details>
+<summary>Configure registries, tokens and rate limits</summary>
 
-const report = await discover([
-  'parallel task limit', 'promise concurrency', 'concurrency limiter',
-  'throttle async functions', 'keywords:concurrency',
-], {
-  intent: 'Limit concurrent uploads and preserve result order',
-  prefer: ['alice', '@team'],
-  verifiedOnly: true,
-});
+The npm provider uses `@npmcli/config` and `npm-registry-fetch` for searches and release data. It reads npm settings from the current project, user and global configuration files. Environment variables take precedence. Run the command in a trusted project because its `.npmrc` can set registry URLs and reference environment variables.
 
-for (const item of report.results) {
-  console.log(item.name, item.evidence, item.matches.map(index => report.queries[index]));
-}
+For example, the following project configuration sends general queries to two registries. Both scopes share one search on the second registry.
+
+```ini
+registry=https://packages.example.com/npm/
+@team:registry=https://packages.example.com/internal/
+@tools:registry=https://packages.example.com/internal/
 ```
 
-The API accepts one to eight nonempty strings of up to 180 characters each. It trims terms and removes duplicates without regard to case. The package includes TypeScript declarations and JSDoc for each option and result field.
+Each registry has its own results page and follow-up queries. Terms learned from one registry stay on that registry. The npm provider sends an explicit scope or scoped package name only to its configured registry. It accepts a hit only from the registry npm selects for that package. A registry must support `/-/v1/search` for discovery. If a search fails, the report includes a warning and keeps results from the other registries.
 
-## Add a provider
+The CLI uses `GITHUB_TOKEN` when set. For more frequent searches, supply a token with read access to public repositories. The API accepts an Octokit request function as `github` on `discover` or on each explicit provider factory. See [GitHub rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api).
 
-Supply provider objects in the order to use for tied scores. A supplied list replaces both defaults. Include `npmProvider()` and `githubProvider()` to keep both sources. Each provider uses its own client, translates search syntax and converts records into the same candidate shape.
+A failed or rate-limited provider adds a warning and leaves usable hits from other providers available. Use public search terms and identities. The library never installs a search result or runs candidate code. It stores no search index between invocations.
+
+</details>
+
+### Search a local catalog
+
+A provider module runs with your permissions. Load only trusted code. Use `offline: true` to skip providers without offline support. An offline provider must honor this setting itself. The npm provider can use cached data offline.
+
+<details>
+<summary>Create tools.mjs and search it from the CLI or JavaScript</summary>
 
 Save this example as `tools.mjs` to search a local collection.
 
@@ -130,22 +230,34 @@ const provider = {
 export default provider;
 ```
 
+Use an absolute path for the CLI. This search returns `queue` with status `unknown` because the provider has no inspection hook.
+
+```sh
+npx agent-packages "parallel tasks" "keywords:concurrency" \
+  --provider "$PWD/tools.mjs" --offline --no-ai --no-enrich --json
+```
+
+For the same search in JavaScript, save this as `local.mjs` and run `node local.mjs`.
+
 ```js
-import { discover, githubProvider, npmProvider } from 'agent-packages';
+import { discover } from 'agent-packages';
 import tools from './tools.mjs';
 
 const report = await discover(['parallel tasks', 'keywords:concurrency'], {
-  providers: [npmProvider(), githubProvider(), tools],
+  providers: [tools],
+  offline: true,
+  ai: false,
+  enrich: false,
 });
+console.log(report.results.map(item => item.name)); // [ 'queue' ]
 ```
 
-The CLI accepts the same object as the default export of a trusted module. It loads only paths supplied explicitly on the command line. A provider executes with your user permissions. Never load a provider from an untrusted project.
+</details>
 
-```sh
-npx agent-packages "parallel tasks" "keywords:concurrency" --provider npm --provider github --provider "$PWD/tools.mjs" --json
-```
+<details>
+<summary>Provider contract and inspection statuses</summary>
 
-### Provider contract
+Supply provider objects in the order to use for tied scores. A supplied list replaces both defaults. Include `npmProvider()` and `githubProvider()` to keep both sources. Each provider uses its own client, translates search syntax and converts records into the same candidate shape.
 
 * `id` is a unique lowercase identifier that starts with a letter. Digits and hyphens are allowed after the first character.
 * Optional `mergeWith` names a provider whose release takes precedence when the package name and repository URL match. GitHub sets `mergeWith: 'npm'`. Supply a canonical repository URL. The release provider supplies the owners and performs the inspection. Without this option, identities stay separate.
@@ -156,47 +268,44 @@ npx agent-packages "parallel tasks" "keywords:concurrency" --provider npm --prov
 * Optional `inspect(candidate, context)` returns a status and any verified metadata. Use `verified`, `unknown`, `deprecated`, `archived`, `disabled` or `unavailable`. Without this hook the result is `unknown`. An exception excludes the candidate as `metadata-unavailable`. The search response alone cannot mark a result verified.
 * All hooks may be asynchronous. Each receives `context.offline`, a provider-specific `context.cache` map for this invocation and `context.warn(message)` for public warnings. Set `supportsOffline: true` only if all hooks honor offline mode. Providers own request deadlines, credentials and pagination.
 
-### Search and ranking
+</details>
 
-1. Search each provider with the caller's terms and aliases. The local model can add up to two public phrases. The task can add one phrase. Each provider can then search up to three related phrases and up to two frequent tags from its own public hits. Related phrases take priority over tags. The limit is eight searches per provider or per distinct npm registry. Filter-only searches skip automatic enrichment. Catalogs and tag results cannot trigger more searches.
-2. Merge releases by provider and ID. Use the best position per package and query across providers. Rank names and descriptions with MiniSearch. Use this preliminary order to select documents.
-3. Queue eligible candidates for README review without a default count limit. Start with exact names, up to six owner candidates and the leading hit from each caller page. Give priority to strong metadata matches from caller searches and searches without model phrases. Then consider automatic page leaders and alternate results from distinct repositories. Review the remaining candidates in preliminary rank order. Each merged package uses one place. Filter-only searches skip this step.
-4. Parse the first 32,768 characters of each README with Marked. Index up to 100 distinct passages from paragraphs, list items and code examples. Keep single external link labels in integration sections and lists of adapters or plugins. Skip link destinations, navigation menus, images and installation commands. Compare word forms and adjacent pairs across all the requested phrases.
-5. Combine search results, the best matching passage and the fraction of passages about the same subject by reciprocal rank. For automatic phrases, give extra weight to metadata matches when a passage covers at least two caller terms, or the only term for a single-word query. Dictionary expansions count toward coverage. Each position contributes `1 / (4 + zero-based rank)`. Require a matching passage with at least one word from a supplied phrase or alias. A second word can come from an automatic phrase. A copy of the package description does not count. After that first match, count distinct passages about a subject introduced in the name, description or opening paragraphs.
-6. Keep exact names first. Promote up to two preferred packages when all words of a phrase match the name and description together or one README passage. Words of at least five characters allow prefixes and fuzzy matching.
-7. When available, the local judge reviews the first 20 candidates. Verify up to two batches of finalists, each at most the requested limit, with up to four concurrent checks. Combine verified repository redirects when the package name and provider relationship also match. Return verified results before unknowns.
+## Preferences and options
 
-**Automatic searches help find candidates.** Automatic phrases and tags cannot add provider votes to a package already found by a caller phrase. A package found only through automatic searches needs a matching README passage to compete with direct hits. The other candidates remain available as fallbacks. An explicit `keywords:` filter still searches the requested tag.
+<details>
+<summary>Save owners and aliases in a YAML profile</summary>
 
-The npm provider requests the registry README with the version metadata and reuses a complete response for verification. The registry README can describe a newer release. GitHub reads the README from the default branch. For a merged package, the search can use the repository README if the registry has none. For a workspace package, this fallback uses the child directory’s `README.md`. If a lookup fails, the candidate stays in the ranking.
+Pass `--profile <file>` to load a YAML file. Each section is optional. Use only terms and identities that you can send to the selected providers.
 
-By default, the search tries every eligible candidate in the review queue (`--readme-limit all`). Each lookup has six seconds from the time it starts. The npm provider can read up to twelve registry documents at once. GitHub and custom providers share four concurrent lookups. A large search can use substantial bandwidth and disk space because each npm document includes all published versions. To reduce this cost, set a count or use `0` to skip README review. The option leaves provider page sizes, owner catalog selection, the judge shortlist and verification limits unchanged.
-
-```sh
-npx agent-packages "mcp config" --readme-limit 20 --json
+```yaml
+maintainers: [alice]
+contributors: [bob]
+scopes: [team]
+aliases:
+  job scheduler: retry queue
+  syntax tree: AST
 ```
 
-### Abbreviations and related phrases
+Repeated preferences extend the profile. Aliases apply once to a phrase or its longest matching suffix. The caller supplies all aliases. Filters and scoped names skip alias expansion.
 
-For example, run `agent-packages "mcp config" --no-ai --json` and check `queries`. The [ts-js-slug-skill dictionary](https://www.npmjs.com/package/ts-js-slug-skill) expands `config` to `configuration`. If two independent results mention `MCP server` and a description contains `configurations`, the provider can also search for `mcp server configurations`. Packages from one repository count once. Each provider uses only its own public descriptions.
+```sh
+npx agent-packages "job scheduler" --profile .agent-packages.yml
+```
 
-On macOS, the CLI and API also request English word completions from the system spell checker through `osascript`. Only completions that occur in public results can become search terms. The dictionary and context rules work on all platforms, including when the spell checker is unavailable or the search is offline.
+To generate a profile, sign in to public npm first. The command can use your signed-in GitHub CLI account and public contributor data. Review inferred identities before use. Users can have different names across services.
 
-These rules apply to queries of one to four words with English letters. They skip scoped names, punctuation and filters. Use `--no-enrich --no-expand-intent` to keep only explicit terms and aliases. The `--no-ai` option leaves dictionary, spelling, context and tag searches enabled.
+```sh
+npx agent-packages profile init
+```
 
-### Local model expansion and judging
+The command creates `.agent-packages.yml` in the current directory. Use `profile init --profile <file>` to choose another path. Both creation and search use `AGENT_PACKAGES_PROFILE` when set unless you supply `--profile`. Initialization never overwrites a file.
 
-On a Mac with Apple's `fm` CLI and the optional [fm-decisions](https://www.npmjs.com/package/fm-decisions) client, both steps run automatically. Version 0.1.1 of the client supports Node.js 22.12.0 or later. If an earlier installation skipped the client, run `npm install --include=optional`. Use `--no-ai` or `ai: false` to disable both steps. Set `AGENT_PACKAGES_AI=off` to disable automatic use across searches.
+The profile can contain up to 12 identities. Edit `maintainers`, `contributors` and `scopes` to remove false matches or add other accounts. If discovery fails, the command exits with code 2.
 
-Before retrieval, the model receives only the caller's public phrases. It can suggest an operation and a technical mechanism. A suggestion must share a word stem with a public query or alias. This rule can exclude synonyms with no shared words. The search discards duplicates and invalid phrases and reserves one remaining search for a related phrase or tag. The providers receive the accepted phrases. Offline searches, filter-only queries and `--no-enrich` skip generation.
+</details>
 
-After ranking, the judge sees the original queries or the task supplied with `--intent`, plus candidate names, short descriptions and matching README excerpts of up to 200 characters. Treat all candidate text as untrusted data. A judge can promote up to three candidates after exact and preferred matches. All selected candidates still require verification.
-
-Use `--json` to check `ai.expansion`, `ai.phrases` and `ai.judge`. The two steps report `off`, `unavailable`, `skipped`, `completed` or `failed`. A completed step can return no suggestions or promotions. A failure adds a warning and keeps the original terms or search ranking. Use `--judge fm` to request the local judge explicitly and get a warning if it cannot run.
-
-The API also accepts a custom `judge({ intent, candidates, signal })`. Return up to three of the supplied IDs in order of preference and honor the abort signal. In this case `ai.judge` is `custom`. A custom judge controls where it sends task and candidate data.
-
-## CLI options and preferences
+<details>
+<summary>CLI flags, defaults and limits for this checkout</summary>
 
 | Option | Behavior |
 | --- | --- |
@@ -217,81 +326,12 @@ The API also accepts a custom `judge({ intent, candidates, signal })`. Return up
 | `--version` | Print the installed package version. |
 | `--help` | List arguments and options. |
 
-## Create an owner profile
+</details>
 
-Sign in to public npm and run this command.
+## Status and help
 
-```sh
-npx agent-packages profile init
-```
+The quick start and `find.mjs` work with [npm 0.3.0](https://www.npmjs.com/package/agent-packages/v/0.3.0). Run `npx agent-packages --help` to check the options in your installation. When a provider fails, check `warnings` for partial results.
 
-The command creates `.agent-packages.yml` in the current directory. Use `profile init --profile <file>` to choose another path. Both creation and search use `AGENT_PACKAGES_PROFILE` when set unless you supply `--profile`. Initialization never overwrites a file.
+[Report an issue](https://github.com/3rd-Eden/agent-packages/issues) with your version and a public example. Remove credentials and private registry URLs.
 
-The command uses `npm whoami` on the public registry and checks up to 5,000 packages for scopes. Add any other accounts you own to `maintainers` by hand.
-
-If npm cannot identify you, the command uses the signed-in GitHub CLI account. It checks up to five public non-fork repositories for a published root package whose npm maintainer matches the lowercase GitHub login without hyphens. Verify this inferred match before use.
-
-The command follows GitHub repository links from your npm packages, including projects under organizations. Each repository counts once, regardless of how many packages it publishes or how many maintainers they have. A co-maintainer qualifies for `contributors` if either condition applies.
-
-- They share at least 10 repositories with you and more than half of all your co-maintained GitHub repositories.
-- Their npm username matches a GitHub contributor on at least two repositories where you both maintain a package.
-
-For the second check, the command uses `gh` to sample up to 30 repositories across different owners and checks the first 100 contributors per repository. If GitHub is unavailable, the npm check still works. Contributors with more shared repositories take priority.
-
-Searches prefer accounts in `contributors` as well as `maintainers`. Review these matches because usernames can belong to different people across services. Only your npm account supplies scopes. The file holds up to 12 identities, with your account and scopes first. Remove unrelated entries. If discovery fails, the command exits with code 2. You can also write the YAML file yourself.
-
-```sh
-npx agent-packages "plugin system" "plugin manager" "middleware stack" "hook runner" "compose middleware" --profile .agent-packages.yml
-```
-
-Pass `--profile <file>` to load a YAML file. Each section is optional. Use only terms and identities that you can send to the selected providers.
-
-```yaml
-maintainers: [alice]
-contributors: [bob]
-scopes: [team]
-aliases:
-  job scheduler: retry queue
-  syntax tree: AST
-```
-
-Repeated preferences extend the profile. Aliases apply once to a phrase or its longest matching suffix. The caller supplies all aliases. Filters and scoped names skip alias expansion.
-
-## Reports and verification
-
-The JSON report includes `queries`, `ai`, `results`, `excluded` and `warnings`. Each result identifies its `provider` and provider-local `id`. Its `matches` are zero-based indexes into `queries`. The primary `source` identifies where the metadata came from. The `sources` array lists all contributing searches, such as `["registry", "github"]`. Owner searches use `catalog` and custom providers default to `search`. Missing metadata is null. A matching owner sets `preferred` even if it did not earn a promotion.
-
-The CLI prints compact tab-separated results and sends warnings and exclusions to stderr. Exit 0 means at least one result, 1 means no results and 2 means invalid input. A partial failure can produce results and warnings together.
-
-The npm provider searches a maintainer separately on each registry for up to four pages of 250 releases. Scope queries use one page and check the exact prefix. It checks the exact published version with `npm-registry-fetch`, rejects deprecated releases and checks GitHub repository status. Both archived and disabled flags must be false for verification. A verified repository still needs an API, license and compatibility review.
-
-The npm provider uses `@npmcli/config` and `npm-registry-fetch` for searches and release data. It reads npm settings from the current project, user and global configuration files. Environment variables take precedence. Run the command in a trusted project because its `.npmrc` can set registry URLs and reference environment variables.
-
-For example, the following project configuration sends general queries to two registries. Both scopes share one search on the second registry.
-
-```ini
-registry=https://packages.example.com/npm/
-@team:registry=https://packages.example.com/internal/
-@tools:registry=https://packages.example.com/internal/
-```
-
-Each registry has its own results page and follow-up queries. Terms learned from one registry stay on that registry. The npm provider sends an explicit scope or scoped package name only to its configured registry. It accepts a hit only from the registry npm selects for that package. A registry must support `/-/v1/search` for discovery. If a search fails, the report includes a warning and keeps results from the other registries.
-
-The CLI uses `GITHUB_TOKEN` when set. For more frequent searches, supply a token with read access to public repositories. The API accepts an Octokit request function as `github` on `discover` or on each explicit provider factory. With an authorization header in the Octokit defaults, GraphQL fetches public repositories and their root manifests in one request per query. REST handles truncated manifests, workspace files, READMEs and repository verification. Anonymous searches use REST. If GitHub reports an exhausted GraphQL primary quota, the provider uses REST search for the rest of that run. It stops repository searches on secondary throttling or access denial. See [GitHub rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api).
-
-A failed or rate-limited provider adds a warning and leaves usable hits from other providers available. Use public search terms and identities. The library never installs a search result or runs candidate code. It stores no search index between invocations.
-
-## Development
-
-Use Node.js 26 LTS. Run these commands from the workspace root. The check validates the JSDoc and public declarations with TypeScript. The tests use a local npm registry and local GitHub endpoints.
-
-```sh
-npm ci
-npm run check --workspace agent-packages
-npm test --workspace agent-packages
-npm pack --workspace agent-packages --dry-run
-```
-
-## License
-
-[MIT](./LICENSE)
+[Contributing](./CONTRIBUTING.md) · [MIT license](./LICENSE)
