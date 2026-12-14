@@ -42,7 +42,7 @@ export async function discover(queries, options = {}) {
     ? await suggest(input, warnings)
     : { expansion: local ? 'skipped' : inactive, phrases: [] };
   const terms = [...input.terms, ...expansion.phrases];
-  if (options.expandIntent && intent && !offline) {
+  if (intent && options.expandIntent !== false && !offline) {
     terms.push(...intentQuery({ ...input, terms }, intent));
   }
   const search = await collect(providers, { ...input, terms }, { offline, enrich, warnings });

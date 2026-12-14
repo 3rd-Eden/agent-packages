@@ -134,7 +134,7 @@ test('find intent outside the public excerpt and respect the README budget', asy
     ],
     inspect: verified,
   };
-  const options = { providers: [provider], enrich: false, intent: 'Use Redis' };
+  const options = { providers: [provider], enrich: false, intent: 'Use Redis', expandIntent: false };
   const report = await discover(['task queue'], options);
   assert.equal(report.results[0].name, 'second');
   assert.equal(report.results[0].evidence, readme);
@@ -387,9 +387,10 @@ test('expand a public task once and keep the original query and exact match firs
     inspect: verified,
   };
   const options = { providers: [provider], enrich: false, ai: false, intent: 'Send logs to Slack using Redis' };
-  await discover(['logger'], options);
+  const local = await discover(['logger'], { ...options, expandIntent: false });
+  assert.deepEqual(local.queries, ['logger']);
   assert.deepEqual(calls, ['logger']);
-  const report = await discover(['logger'], { ...options, expandIntent: true });
+  const report = await discover(['logger'], options);
   assert.deepEqual(calls, ['logger', 'logger', 'slack logger']);
   assert.deepEqual(report.queries, ['logger', 'slack logger']);
   assert.deepEqual(report.results.map(hit => hit.name), ['logger', 'transport', 'generic']);
@@ -400,7 +401,7 @@ test('expand a public task once and keep the original query and exact match firs
 
 test('respect intent expansion limits, offline mode and filters', async () => {
   const provider = { id: 'public', supportsOffline: true, search: () => [] };
-  const options = { providers: [provider], enrich: false, intent: 'Store in SQLite', expandIntent: true };
+  const options = { providers: [provider], enrich: false, intent: 'Store in SQLite' };
   for (const terms of [['keywords:cache'], ['@team/cache'], ['cache', 'sqlite cache'],
     ['cache', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']]) {
     assert.deepEqual((await discover(terms, options)).queries, terms);

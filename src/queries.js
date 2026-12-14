@@ -129,8 +129,7 @@ export function popularTags(items, queries) {
 }
 
 /**
- * Add one requirement to a short public phrase. Only the explicit opt-in
- * permits task words to leave the local ranking step.
+ * Build one provider query from the public task and a short search phrase.
  * @param {SearchPlan} plan - Public terms including aliases and model phrases.
  * @param {string} intent - Task approved for public search.
  * @returns {string[]} At most one extra provider query.

@@ -109,6 +109,26 @@ test('default to twenty results across the CLI and API and honor explicit limits
   await assert.rejects(run(process.execPath, [...args, '--limit', '61']), { code: 2 });
 });
 
+test('expand public intent by default and keep local ranking with --no-expand-intent', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'search-intent-'));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const path = join(dir, 'catalog.mjs');
+  await writeFile(path, `
+    export default {
+      id: 'catalog',
+      search: () => [{ name: 'memory' }, { name: 'disk', description: 'Store entries in SQLite' }],
+      inspect: () => ({ status: 'verified' }),
+    };
+  `);
+  const args = [cli, 'cache', '--intent', 'Store entries in SQLite', '--provider', path, '--no-ai', '--no-enrich', '--json'];
+  for (const flags of [[], ['--expand-intent'], ['--no-expand-intent']]) {
+    const { stdout } = await run(process.execPath, [...args, ...flags]);
+    const report = JSON.parse(stdout);
+    assert.deepEqual(report.queries, flags.includes('--no-expand-intent') ? ['cache'] : ['cache', 'sqlite cache']);
+    assert.equal(report.results[0].name, 'disk');
+  }
+});
+
 test('combine npm and an independent provider through both the API and CLI', async t => {
   const seen = await registry(t, new Map([['read data', [{ name: 'reader' }]]]));
   const module = join(process.env.npm_config_cache, 'local-provider.mjs');
