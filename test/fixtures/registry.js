@@ -22,9 +22,10 @@ export const searches = new Map([
  * @param {TestContext} t - Test that owns the server and cache.
  * @param {Map<string, object[] | null>} [fixtures] - Records per term. Null returns a registry error.
  * @param {Record<string, string>} [readmes] - Registry README by package name.
+ * @param {Record<string, object>} [releases] - Optional latest releases for workspace lookups.
  * @returns {Promise<URL[]>} Live request log in arrival order.
  */
-export async function registry(t, fixtures = new Map(), readmes = {}) {
+export async function registry(t, fixtures = new Map(), readmes = {}, releases = {}) {
   const cache = await mkdtemp(join(tmpdir(), 'agent-packages-test-'));
   const requests = [];
   const server = createServer((req, res) => {
@@ -63,7 +64,7 @@ export async function registry(t, fixtures = new Map(), readmes = {}) {
     if (name === '@a5omic/kill-tree') manifest.repository = 'git+https://github.com/Atomics-hub/kill-tree.git';
     res.end(JSON.stringify({
       name, readme: readmes[name], 'dist-tags': { latest: '2.0.0' },
-      versions: { '1.2.3': manifest, '2.0.0': { name, version: '2.0.0', deprecated: true } },
+      versions: { '1.2.3': manifest, '2.0.0': { name, version: '2.0.0', ...(releases[name] ?? { deprecated: true }) } },
     }));
   });
   server.listen(0, '127.0.0.1');

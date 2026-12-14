@@ -39,7 +39,7 @@ function release(pkg) {
  * @param {SearchContext} context - Page size, tag flag and provider state.
  * @returns {Promise<Candidate[]>} Matching npm releases.
  */
-async function search(term, context) {
+export async function search(term, context) {
   const query = context.keyword ? 'keywords:' + term : term;
   const page = await searchPage(query, context);
   return page.map(release).filter(pkg => pkg !== undefined);
@@ -97,4 +97,29 @@ export function npmProvider({ github = request } = {}) {
     /** @type {SearchProvider['inspect']} */
     inspect: (item, context) => inspect(item, context, github),
   };
+}
+
+/**
+ * Resolve a workspace name against npm. A public repository can declare
+ * someone else's package, so check the release before associating the two.
+ *
+ * @param {string} name - Validated package name.
+ * @param {string} slug - Owner and repository from GitHub.
+ * @param {string} directory - Directory in the GitHub tree.
+ * @param {ProviderContext} context - Registry cache for this search.
+ * @param {AbortSignal} signal - Deadline for workspace lookups.
+ * @returns {Promise<Release | undefined>} Release from the same repository.
+ */
+export async function workspaceRelease(name, slug, directory, context, signal) {
+  const pkg = await view(name, 'latest', context, signal);
+  const repo = typeof pkg.repository === 'string' ? { url: pkg.repository } : pkg.repository;
+  if (repositoryUrl(repo?.url)?.toLowerCase() !== 'https://github.com/' + slug.toLowerCase()) return;
+  if (repo?.directory && repo.directory.replace(/^\.\//, '').replace(/\/$/, '') !== directory) return;
+  const maintainers = Array.isArray(pkg.maintainers)
+    ? pkg.maintainers.flatMap(value => typeof value === 'string' ? [{ username: value.split(' ')[0] }] : [])
+    : [];
+  const item = release({ ...pkg, maintainers, links: { repository: repo?.url } });
+  if (!item) return;
+  context.cache.set('release:' + name + '@' + item.version, { ...pkg, repository: { ...repo, directory } });
+  return item;
 }

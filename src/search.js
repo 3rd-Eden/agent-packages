@@ -4,6 +4,8 @@
 /** @import { SearchPlan } from './queries.js' */
 
 import pLimit from 'p-limit';
+import { workspaceHits } from './providers/github/workspaces.js';
+import { alternatives, completions } from './expand.js';
 import { field } from './text.js';
 import { maxLimit, popularTags, queryLimit } from './queries.js';
 
@@ -98,10 +100,11 @@ async function read({ provider, context, schedule }, term, index) {
  *
  * @param {ProviderSession} session - Provider and request queue.
  * @param {SearchPlan} plan - Terms and preferred identities.
- * @param {boolean} enrich - Whether to search observed tags.
+ * @param {boolean} enrich - Whether to search related phrases and tags.
+ * @param {Promise<Map<string, string[]>>} native - Shared system completions.
  * @returns {Promise<Page[]>} Public pages followed by owner catalogs.
  */
-async function searchProvider(session, { original, terms, prefer }, enrich) {
+async function searchProvider(session, { original, terms, prefer }, enrich, native) {
   const { provider, context } = session;
   if (context.offline && !provider.supportsOffline) {
     context.warn('Skipped in offline mode.');
@@ -111,10 +114,12 @@ async function searchProvider(session, { original, terms, prefer }, enrich) {
     Promise.all(terms.map((term, i) => read(session, term, i))),
     provider.catalog ? Promise.all(prefer.map(owner => read(session, owner))) : [],
   ]);
-  const remaining = Math.min(2, queryLimit - terms.length);
+  const remaining = queryLimit - terms.length;
   if (enrich && remaining && original.some(q => !q.includes(':'))) {
-    const tags = popularTags(pages.flatMap(page => page.items), terms).slice(0, remaining);
-    const extra = await Promise.all(tags.map((tag, i) => read(session, 'keywords:' + tag, terms.length + i)));
+    const phrases = alternatives(pages, original, terms, await native).slice(0, 3);
+    const tags = popularTags(pages.flatMap(page => page.items), terms).slice(0, 2).map(tag => 'keywords:' + tag);
+    const followups = [...phrases, ...tags].slice(0, remaining);
+    const extra = await Promise.all(followups.map((term, i) => read(session, term, terms.length + i)));
     pages.push(...extra);
   }
   return [...pages, ...catalogs];
@@ -155,7 +160,25 @@ export async function collect(providers, plan, { offline, enrich, warnings }) {
     };
     contexts[id] = { provider, context, schedule };
   }
-  const batches = await Promise.all(Object.values(contexts).map(session => searchProvider(session, plan, enrich)));
+  const native = enrich && !offline && plan.terms.length < queryLimit
+    ? completions(plan.original) : Promise.resolve(new Map());
+  const batches = await Promise.all(Object.values(contexts).map(session => searchProvider(session, plan, enrich, native)));
+  // A workspace contributes one GitHub vote per matching query. The npm
+  // release supplies metadata and verification without an extra vote.
+  const github = batches[providers.findIndex(provider => provider.id === 'github')];
+  const npm = batches[providers.findIndex(provider => provider.id === 'npm')];
+  /** @type {Page} */
+  const releases = { source: 'registry', items: [] };
+  for (const { slug, directory, terms, item } of await workspaceHits(contexts)) {
+    const release = candidate(item, 'npm', 'registry');
+    const child = candidate({ ...item, id: slug + '#' + directory }, 'github', 'github');
+    if (!release || !child) continue;
+    releases.items.push(release);
+    for (const page of github) {
+      if (page.term && terms.has(page.term)) page.items.push(child);
+    }
+  }
+  if (releases.items.length) npm.unshift(releases);
   const lists = batches.flat();
   const queries = [...new Set([...plan.terms, ...lists.map(page => page.term).filter(term => term !== undefined)])];
   return { queries, lists, contexts };

@@ -11,7 +11,7 @@ import { request } from '@octokit/request';
  *
  * @param {TestContext} t - Test that owns the server.
  * @param {Record<string, (string | object)[] | number>} pages - Search hits or HTTP error codes by query prefix.
- * @param {Record<string, object | string | number>} manifests - Root files or HTTP errors keyed by repository.
+ * @param {Record<string, object | string | number>} manifests - Files or HTTP errors keyed by repository and optional relative path.
  * @param {Record<string, string | number>} [readmes] - README documents or HTTP status codes.
  * @returns {Promise<{github: typeof request, calls: URL[]}>} Client and live request log.
  */
@@ -32,8 +32,15 @@ export async function repositories(t, pages, manifests = {}, readmes = {}) {
 
     const [, , owner, repo, path] = url.pathname.split('/');
     const slug = owner + '/' + repo;
+    if (path === 'git') {
+      const tree = Object.keys(manifests).filter(key => key.startsWith(slug + '/'))
+        .map(key => ({ type: 'blob', path: key.slice(slug.length + 1) }));
+      return res.end(JSON.stringify({ tree }));
+    }
     if (path === 'contents' || path === 'readme') {
-      const pkg = (path === 'readme' ? readmes : manifests)[slug] ?? 404;
+      const file = decodeURIComponent(url.pathname.split('/').slice(5).join('/'));
+      const key = file && file !== 'package.json' ? slug + '/' + file : slug;
+      const pkg = (path === 'readme' ? readmes : manifests)[key] ?? 404;
       if (typeof pkg === 'number') return res.writeHead(pkg).end('{}');
       const text = typeof pkg === 'string' ? pkg : JSON.stringify(pkg);
       return res.end(JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64') }));

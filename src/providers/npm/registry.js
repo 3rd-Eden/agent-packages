@@ -19,6 +19,9 @@ import { promisify } from 'node:util';
  * @typedef {object} Manifest
  * @property {string} name - Published package name.
  * @property {string} version - Exact version returned by npm view.
+ * @property {string} [description] - Published description.
+ * @property {string[]} [keywords] - Release tags.
+ * @property {string[]} [maintainers] - Maintainer identities from npm view.
  * @property {string} [readme] - Registry documentation for the package.
  * @property {boolean | string} [deprecated] - Deprecation marker or message.
  * @property {string | { url: string, directory?: string }} [repository] - Published source location.
@@ -98,10 +101,13 @@ export async function view(name, version, { cache, offline }, signal) {
   const key = 'release:' + name + '@' + version;
   if (cache.has(key)) return /** @type {Manifest} */ (cache.get(key));
   const fields = ['name', 'version', 'deprecated', 'engines.node', 'repository'];
+  if (version === 'latest') fields.push('description', 'keywords', 'maintainers');
   if (signal) fields.push('readme');
   const stdout = await npm('view', [], [`${name}@${version}`, ...fields], offline, signal);
   const manifest = JSON.parse(stdout);
-  if (manifest.name !== name || manifest.version !== version) throw new Error('Inconsistent package metadata.');
+  if (manifest.name !== name || (version !== 'latest' && manifest.version !== version)) {
+    throw new Error('Inconsistent package metadata.');
+  }
   cache.set(key, manifest);
   return manifest;
 }
