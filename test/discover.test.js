@@ -342,6 +342,7 @@ test('search each project registry once and isolate credentials, metadata and fo
 
 test('load owner preferences and aliases from the CLI, including offline', async t => {
   const seen = await registry(t, new Map([
+    ['maintainer:bob', []],
     ['maintainer:alice', [{ name: 'retired', description: 'Retry queue', maintainers: [{ username: 'alice' }] }]],
     ['@team', [
       { name: '@team-extra/imposter', description: 'Job scheduler' },
@@ -351,7 +352,7 @@ test('load owner preferences and aliases from the CLI, including offline', async
     ['job scheduler', []], ['retry queue', []],
   ]), { '@team/clock': 'Schedule a task in the retry queue.' });
   const profile = join(process.env.npm_config_cache, 'identities.yml');
-  await writeFile(profile, 'maintainers:\n  - alice\nscopes:\n  - team\naliases:\n  job scheduler: retry queue\n');
+  await writeFile(profile, 'maintainers:\n  - alice\ncontributors: [bob]\nscopes:\n  - team\naliases:\n  job scheduler: retry queue\n');
   const args = [cli, 'job scheduler', '--provider', 'npm', '--json'];
   const online = await run(process.execPath, [...args, '--profile', profile, '--prefer', '@team']);
   const report = JSON.parse(online.stdout);
@@ -360,6 +361,7 @@ test('load owner preferences and aliases from the CLI, including offline', async
   assert.equal(report.results[0].preferred, true);
   assert.deepEqual(report.excluded.map(p => p.status), ['deprecated']);
   assert.equal(seen.filter(u => u.searchParams.get('text') === '@team').length, 1);
+  assert.ok(seen.some(u => u.searchParams.get('text') === 'maintainer:bob'));
   const count = seen.length;
   const cached = await run(process.execPath, [...args, '--offline'], {
     env: { ...process.env, AGENT_PACKAGES_PROFILE: profile },

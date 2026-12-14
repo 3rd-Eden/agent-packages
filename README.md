@@ -11,6 +11,12 @@ npm install agent-packages
 npx agent-packages --help
 ```
 
+To make `agent-packages` the default search tool for JavaScript and TypeScript dependencies, install the agent skill in your project.
+
+```sh
+npx skills add 3rd-Eden/agent-packages
+```
+
 ## Search by capability
 
 A package can describe a plugin system as a middleware stack. Give the agent five distinct public queries that cover the task, a synonym, a lower-level operation, an input or output, and a related tag or phrase. Quote each query separately.
@@ -191,10 +197,38 @@ The API also accepts a custom `judge({ intent, candidates, signal })`. Return up
 | `--version` | Print the installed package version. |
 | `--help` | List arguments and options. |
 
+## Create an owner profile
+
+Sign in to public npm and run this command.
+
+```sh
+npx agent-packages profile init
+```
+
+The command creates `.agent-packages.yml` in the current directory. Use `profile init --profile <file>` to choose another path. Both creation and search use `AGENT_PACKAGES_PROFILE` when set unless you supply `--profile`. Initialization never overwrites a file.
+
+The command uses `npm whoami` on the public registry and checks up to 5,000 packages for scopes. Add any other accounts you own to `maintainers` by hand.
+
+If npm cannot identify you, the command uses the signed-in GitHub CLI account. It checks up to five public non-fork repositories for a published root package whose npm maintainer matches the lowercase GitHub login without hyphens. Verify this inferred match before use.
+
+The command follows GitHub repository links from your npm packages, including projects under organizations. Each repository counts once, regardless of how many packages it publishes or how many maintainers they have. A co-maintainer qualifies for `contributors` if either condition applies.
+
+- They share at least 10 repositories with you and more than half of all your co-maintained GitHub repositories.
+- Their npm username matches a GitHub contributor on at least two repositories where you both maintain a package.
+
+For the second check, the command uses `gh` to sample up to 30 repositories across different owners and checks the first 100 contributors per repository. If GitHub is unavailable, the npm check still works. Contributors with more shared repositories take priority.
+
+Searches prefer accounts in `contributors` as well as `maintainers`. Review these matches because usernames can belong to different people across services. Only your npm account supplies scopes. The file holds up to 12 identities, with your account and scopes first. Remove unrelated entries. If discovery fails, the command exits with code 2. You can also write the YAML file yourself.
+
+```sh
+npx agent-packages "plugin system" "plugin manager" "middleware stack" "hook runner" "compose middleware" --profile .agent-packages.yml
+```
+
 Pass `--profile <file>` to load a YAML file. Each section is optional. Use only terms and identities that you can send to the selected providers.
 
 ```yaml
-maintainers: [alice, bob]
+maintainers: [alice]
+contributors: [bob]
 scopes: [team]
 aliases:
   job scheduler: retry queue
