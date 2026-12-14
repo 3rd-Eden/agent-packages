@@ -6,6 +6,9 @@
 import { marked } from 'marked';
 import { field } from './text.js';
 
+/** Bound the default review phase or each individual request in full mode. */
+const timeout = 6000;
+
 /** Use the plain text renderer. Never render HTML or include badge labels. */
 const parser = new marked.Parser();
 /** Drop inline HTML tags from evidence sent to the judge. */
@@ -48,10 +51,10 @@ function passages(markdown) {
  *
  * @param {InspectionCandidate[]} sources - Distinct sources for one release.
  * @param {Record<string, ProviderSession>} contexts - Provider sessions for this search.
- * @param {AbortSignal} signal - Shared deadline for all optional lookups.
+ * @param {AbortSignal | undefined} deadline - Shared deadline, omitted for full review.
  * @returns {Promise<string[]>} Clean passages from the first usable document.
  */
-async function load(sources, contexts, signal) {
+async function load(sources, contexts, deadline) {
   for (const item of sources) {
     if (!item.readme) continue;
     try {
@@ -63,17 +66,20 @@ async function load(sources, contexts, signal) {
   }
   for (const item of sources) {
     const { provider, context, schedule } = contexts[item.provider];
-    if (!provider.readme || signal.aborted) continue;
+    if (!provider.readme || deadline?.aborted) continue;
     try {
       const text = await schedule(() => {
-        signal.throwIfAborted();
+        if (deadline?.aborted) return;
+        const signal = deadline ?? AbortSignal.timeout(timeout);
         return provider.readme?.(item, { ...context, signal });
       });
       if (typeof text !== 'string' || !text.trim()) continue;
       const parts = passages(text);
       if (parts.length) return parts;
     } catch {
-      context.warn('Some READMEs could not be read. Ranking may be incomplete.');
+      context.warn(deadline?.aborted
+        ? 'README review timed out. Use --readme-limit all to wait for each lookup.'
+        : 'Some READMEs could not be read. Ranking may be incomplete.');
     }
   }
   return [];
@@ -86,16 +92,16 @@ async function load(sources, contexts, signal) {
  * @param {Entry[]} pool - Unique candidates in review order.
  * @param {Map<Entry, InspectionCandidate[]>} sources - Release and alternative providers.
  * @param {Record<string, ProviderSession>} contexts - Active provider sessions.
- * @param {number} limit - Maximum number of candidates to review.
+ * @param {number | 'all' | undefined} limit - Optional cap or full review.
  * @returns {Promise<Map<Entry, string[]>>} Passages keyed by the original candidate.
  */
 export async function readmes(pool, sources, contexts, limit) {
-  const signal = AbortSignal.timeout(6000);
+  const deadline = limit === 'all' ? undefined : AbortSignal.timeout(timeout);
   const selected = pool.filter(entry => sources.get(entry)?.some(item =>
     item.readme || contexts[item.provider].provider.readme
-  )).slice(0, limit);
+  )).slice(0, typeof limit === 'number' ? limit : undefined);
   const pages = await Promise.all(selected.map(entry =>
-    load(/** @type {InspectionCandidate[]} */ (sources.get(entry)), contexts, signal)
+    load(/** @type {InspectionCandidate[]} */ (sources.get(entry)), contexts, deadline)
   ));
   return new Map(selected.map((entry, i) => [entry, pages[i]]));
 }

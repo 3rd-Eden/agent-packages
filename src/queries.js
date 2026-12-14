@@ -14,9 +14,6 @@ export const queryLimit = 8;
 /** Match the default number of results from npm search. */
 export const defaultLimit = 20;
 
-/** Review enough documentation for both batches of default finalists. */
-export const defaultReadmeLimit = defaultLimit * 2;
-
 /** Maximum results in a single provider page and in the final report. */
 export const maxLimit = 60;
 
@@ -66,15 +63,15 @@ function expand(original, aliases) {
  * @throws {RangeError} For an invalid result limit or too many preferred owners.
  */
 export function plan(queries, options) {
-  const { limit = defaultLimit, readmeLimit = defaultReadmeLimit, prefer = [], aliases = {}, intent, judge, ai } = options;
+  const { limit = defaultLimit, readmeLimit, prefer = [], aliases = {}, intent, judge, ai } = options;
   if (!Array.isArray(queries) || !queries.length || queries.length > queryLimit || !queries.every(validTerm)) {
     throw new TypeError('Supply 1 to 8 search terms of 1 to 180 characters each.');
   }
   if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit) {
     throw new RangeError(`Use a limit from 1 to ${maxLimit}.`);
   }
-  if (!Number.isInteger(readmeLimit) || readmeLimit < 0 || readmeLimit > 60) {
-    throw new RangeError('Use a README limit from 0 to 60.');
+  if (readmeLimit !== undefined && readmeLimit !== 'all' && (!Number.isSafeInteger(readmeLimit) || readmeLimit < 0)) {
+    throw new RangeError('Use a nonnegative integer or all for the README limit.');
   }
   if (!Array.isArray(prefer) || prefer.some(p => typeof p !== 'string' || !/^@?[\w~-][\w.~-]{0,213}$/.test(p))) {
     throw new TypeError('Use usernames or @scopes for prefer.');

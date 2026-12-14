@@ -136,7 +136,7 @@ function matchOwners(candidates, terms, documents) {
  * @param {Collection} collection - Ordered provider pages and their public terms.
  * @param {SearchPlan} plan - Terms eligible for exact and preferred matches.
  * @param {number} limit - Shortlist size used to cap preferred matches.
- * @param {number} readmeLimit - Maximum candidates to review through documentation.
+ * @param {number | 'all' | undefined} readmeLimit - Optional cap or full review.
  * @param {string[]} [model] - Model suggestions to exclude from the protected review slots.
  * @returns {Promise<Ranking>} Candidate order before judging and inspection.
  */
@@ -159,7 +159,9 @@ export async function rank(collection, { original, terms, prefer }, limit, readm
 
   // Keep the strongest caller hits and metadata matches ahead of exploratory
   // reads. Model queries must not change the order within these two groups.
-  const share = Math.floor(readmeLimit / 4);
+  // Scale priority groups with the shortlist without limiting the queue.
+  const priority = typeof readmeLimit === 'number' ? readmeLimit : limit * 2;
+  const share = Math.ceil(priority / 4);
   const requested = new Set(caller.flatMap(page => page.items));
   const primary = summaries([...requested], query);
   const stable = model.length
@@ -172,12 +174,12 @@ export async function rank(collection, { original, terms, prefer }, limit, readm
     ...automatic.flatMap(page => page.items.slice(0, 1)),
   ];
   const extra = automatic.filter(page => alternates.includes(queries[page.index]));
-  const sample = explore(extra, [...selected, ...metadata], Math.floor(readmeLimit / 3));
+  const sample = explore(extra, [...selected, ...metadata], Math.floor(priority / 3));
   const pool = [...new Set([...selected, ...sample, ...retrieved])];
-  const documents = query && readmeLimit && direct.length < limit
+  const documents = query && readmeLimit !== 0 && (direct.length < limit || readmeLimit === 'all')
     ? await readmes(pool, sources, contexts, readmeLimit)
     : new Map();
-  const passages = evidence(documents, phrases, alternates);
+  const passages = evidence(documents, phrases, alternates, stable);
   // A candidate found only by automatic searches needs documentation
   // before it can compete with the original search results.
   const signals = votes.map(page => page.index < terms.length ? page : {

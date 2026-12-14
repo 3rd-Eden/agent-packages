@@ -3,6 +3,7 @@
 
 import MiniSearch from 'minisearch';
 import { stemmer } from 'stemmer';
+import { wordForms } from './expand.js';
 
 /** @type {(text: string) => string[]} Split package names and prose on punctuation and spaces. */
 const words = MiniSearch.getDefault('tokenize');
@@ -89,9 +90,10 @@ function excerpt(text, terms) {
  * @param {Map<Entry, string[]>} documents - Clean paragraphs in candidate order.
  * @param {string[]} phrases - Public queries without filters or automatic tags.
  * @param {string[]} alternates - Suggested phrases that can support a caller term.
- * @returns {Entry[][]} Rankings for the best passage and independent support.
+ * @param {Entry[]} stable - Metadata matches without model suggestions.
+ * @returns {Entry[][]} Rankings for passage quality, breadth and metadata agreement.
  */
-export function evidence(documents, phrases, alternates) {
+export function evidence(documents, phrases, alternates, stable) {
   const segments = [];
   for (const [item, paragraphs] of documents) {
     const summary = new Set(tokenize([item.name, item.description, ...paragraphs.slice(0, 2)].join(',')));
@@ -102,9 +104,13 @@ export function evidence(documents, phrases, alternates) {
   if (!segments.length) return [];
 
   const { minimum, recurring, requested } = focus(phrases);
+  // A suggested verb and a generic noun can match a different subject.
+  // Prefer passages that cover two distinct words from the caller.
+  const forms = [...new Set(phrases.flatMap(phrase => words(phrase.toLowerCase()).filter(Boolean)))]
+    .map(word => wordForms(word).map(stemmer));
   const index = new MiniSearch({ fields: ['text'], tokenize });
   index.addAll(segments);
-  /** @type {Map<Entry, { item: Entry, count: number, total: number, score: number }>} */
+  /** @type {Map<Entry, { item: Entry, count: number, total: number, score: number, covered: boolean }>} */
   const matches = new Map();
   for (const hit of index.search([...phrases, ...alternates].join(','))) {
     const matched = hit.terms.filter(term => !term.includes(' '));
@@ -112,9 +118,12 @@ export function evidence(documents, phrases, alternates) {
     if (!original.length) continue;
     const { item, text, summary, total } = segments[hit.id];
     if (text.toLowerCase() === item.description?.toLowerCase()) continue;
-    const match = matches.get(item) ?? { item, count: 0, total, score: 0 };
+    const match = matches.get(item) ?? { item, count: 0, total, score: 0, covered: false };
     if (original.some(word => summary.has(word) && (!recurring.size || recurring.has(word)))) match.count++;
-    if (!item.evidence && matched.length >= minimum) {
+    const covered = original.length >= minimum || forms.some(group =>
+      !original.includes(group[0]) && group.some(word => matched.includes(word)));
+    if (matched.length >= minimum && (!item.evidence || (covered && !match.covered))) {
+      match.covered = covered;
       item.evidence = excerpt(text, hit.terms);
       match.score = hit.score;
     }
@@ -122,8 +131,11 @@ export function evidence(documents, phrases, alternates) {
   }
 
   const primary = [...matches.values()].filter(match => match.item.evidence);
-  primary.sort((a, b) => Number(b.count > 0) - Number(a.count > 0) || b.score - a.score);
+  primary.sort((a, b) => Number(b.covered) - Number(a.covered) ||
+    Number(b.count > 0) - Number(a.count > 0) || b.score - a.score);
   const breadth = primary.filter(match => match.count > 1);
-  breadth.sort((a, b) => b.count / b.total - a.count / a.total);
-  return [primary.map(match => match.item), breadth.map(match => match.item)];
+  breadth.sort((a, b) => Number(b.covered) - Number(a.covered) || b.count / b.total - a.count / a.total);
+  // Do not reward agreement on a suggested word alone.
+  const confirmed = alternates.length ? stable.filter(item => matches.get(item)?.covered) : [];
+  return [primary.map(match => match.item), breadth.map(match => match.item), confirmed];
 }

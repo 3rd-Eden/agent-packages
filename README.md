@@ -136,15 +136,21 @@ npx agent-packages "parallel tasks" "keywords:concurrency" --provider npm --prov
 
 1. Search each provider with the caller's terms and aliases. The local model can add up to two public phrases. Each provider can then search up to three related phrases and up to two frequent tags from its own public hits. Related phrases take priority over tags. The total limit is eight searches per provider. Filter-only searches skip automatic enrichment. Catalogs and tag results cannot trigger more searches.
 2. Merge releases by provider and ID. Use the best position per package and query across providers. Rank names and descriptions with MiniSearch. Use this preliminary order to select documents.
-3. Review up to 40 candidates by default. This allows two batches of 20 finalists and limits network requests. Start with exact names, up to six owner candidates and the leading hit from each caller page. Give priority to the strongest names and descriptions from caller searches and from searches without model phrases. Each group can use a quarter of the budget. Then consider automatic page leaders and sample alternate results from distinct repositories. Fill the remaining places in preliminary rank order. Each merged package uses one place. A candidate outside this budget can miss a promotion. Use `--readme-limit` to adjust the budget from 0 to 60.
+3. Queue eligible candidates for README review without a default count limit. Start with exact names, up to six owner candidates and the leading hit from each caller page. Give priority to strong metadata matches from caller searches and searches without model phrases. Then consider automatic page leaders and alternate results from distinct repositories. Review the remaining candidates in preliminary rank order. Each merged package uses one place. Filter-only searches skip this step.
 4. Parse the first 32,768 characters of each README with Marked. Index up to 100 distinct passages from paragraphs, list items and code examples. Skip navigation links, images and installation commands. Compare word forms and adjacent pairs across all the requested phrases.
-5. Combine three rankings by reciprocal rank. They cover search results, the best matching passage and the fraction of passages about the same subject. Each position contributes `1 / (4 + zero-based rank)`. Require a matching passage with at least one word from a supplied phrase or alias. A second word can come from an automatic phrase. A copy of the package description does not count. After that first match, count distinct passages about a subject introduced in the name, description or opening paragraphs.
+5. Combine search results, the best matching passage and the fraction of passages about the same subject by reciprocal rank. For automatic phrases, give extra weight to metadata matches when a passage covers at least two caller terms, or the only term for a single-word query. Dictionary expansions count toward coverage. Each position contributes `1 / (4 + zero-based rank)`. Require a matching passage with at least one word from a supplied phrase or alias. A second word can come from an automatic phrase. A copy of the package description does not count. After that first match, count distinct passages about a subject introduced in the name, description or opening paragraphs.
 6. Keep exact names first. Promote up to two preferred packages when all words of a phrase match the name and description together or one README passage. Words of at least five characters allow prefixes and fuzzy matching.
 7. When available, the local judge reviews the first 20 candidates. Verify up to two batches of finalists, each at most the requested limit, with up to four concurrent checks. Combine verified repository redirects when the package name and provider relationship also match. Return verified results before unknowns.
 
 **Automatic searches help find candidates.** Automatic phrases and tags cannot add provider votes to a package already found by a caller phrase. A package found only through automatic searches needs a matching README passage to compete with direct hits. The other candidates remain available as fallbacks. An explicit `keywords:` filter still searches the requested tag.
 
-The npm provider requests the registry README with the version metadata and reuses a complete response for verification. The registry README can describe a newer release. GitHub reads the README from the default branch. For a merged package, the search can use the repository README if the registry has none. For a workspace package, this fallback uses the child directory’s `README.md`. Read requests share four concurrent slots and a six-second deadline. Missing documents leave the search results available.
+The npm provider requests the registry README with the version metadata and reuses a complete response for verification. The registry README can describe a newer release. GitHub reads the README from the default branch. For a merged package, the search can use the repository README if the registry has none. For a workspace package, this fallback uses the child directory’s `README.md`. The default review uses four concurrent lookups and a shared six-second deadline. A slow provider can leave some candidates without README evidence. The candidates remain available for ranking.
+
+Use `--readme-limit all` to try every eligible candidate in the review queue. In this mode, each lookup gets six seconds from the time it starts. A large search can take much longer because each npm release can require a separate `npm view` call. This option leaves the provider page sizes, owner catalog selection, judge shortlist and verification limits unchanged.
+
+```sh
+npx agent-packages "mcp config" --readme-limit all --json
+```
 
 ### Abbreviations and related phrases
 
@@ -176,7 +182,7 @@ The API also accepts a custom `judge({ intent, candidates, signal })`. Return up
 | `--profile <file>` | Read a trusted YAML profile. Defaults to `AGENT_PACKAGES_PROFILE` when set. |
 | `--no-ai` | Disable local query expansion and judging. Automatic tag searches stay active. |
 | `--no-enrich` | Disable automatic phrase and tag searches. The API option is `enrich: false`. |
-| `--readme-limit <count>` | Review 0 to 60 candidates. The default is 40. Use 0 to skip README lookups. The API option is `readmeLimit`. |
+| `--readme-limit <count or all>` | Omit for a six-second review without a count limit. Supply a count to cap that review, `0` to skip, or `all` for a separate timeout per lookup. The API accepts a number or `readmeLimit: 'all'`. |
 | `--judge fm` | Explicitly request the local judge. |
 | `--intent <task>` | Describe the desired result for the judge. |
 | `--verified-only` | Exclude unknown results. |

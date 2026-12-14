@@ -1,7 +1,7 @@
 /** @file Public entry point for package discovery. */
 /** @import { DiscoverOptions, SearchReport } from './index.js' */
 
-import { defaultLimit, defaultReadmeLimit, plan } from './src/queries.js';
+import { defaultLimit, plan } from './src/queries.js';
 import { hasFM, suggest } from './src/ai.js';
 import { collect } from './src/search.js';
 import { rank } from './src/rank.js';
@@ -27,7 +27,7 @@ export { fmJudge } from './src/judge.js';
 export async function discover(queries, options = {}) {
   const {
     github, providers = [npmProvider({ github }), githubProvider({ github })],
-    limit = defaultLimit, enrich = true, readmeLimit = defaultReadmeLimit,
+    limit = defaultLimit, enrich = true, readmeLimit,
     intent, verifiedOnly = false, offline = process.env.npm_config_offline === 'true',
   } = options;
   const input = plan(queries, options);

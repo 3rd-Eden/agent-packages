@@ -138,8 +138,8 @@ export interface DiscoverOptions {
   limit?: number;
   /** Search additional phrases and up to two tags per provider. Defaults to true. */
   enrich?: boolean;
-  /** Maximum candidates to review through READMEs, from 0 to 60. Defaults to 40. */
-  readmeLimit?: number;
+  /** Optional README cap. Use 0 to skip or "all" to wait beyond the shared six-second deadline. */
+  readmeLimit?: number | 'all';
   /** Exclude candidates with unknown status. Defaults to false. */
   verifiedOnly?: boolean;
   /** Skip online providers. Defaults to the npm offline setting. */

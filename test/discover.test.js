@@ -182,7 +182,7 @@ test('recover a package below the public cutoff through two terms observed on th
   const seen = await registry(t, new Map([
     ['stylesheet transform', broad], ['keywords:cssom', [branded]], ['keywords:source-map', [branded]],
   ]), { branded: 'Run a stylesheet transform on CSS source.' });
-  const { results, queries } = await discover(['stylesheet transform'], { limit: 1, providers: [npmProvider({ github })] });
+  const { results, queries } = await discover(['stylesheet transform'], { limit: 1, readmeLimit: 'all', providers: [npmProvider({ github })] });
   assert.deepEqual(queries, ['stylesheet transform', 'keywords:cssom', 'keywords:source-map']);
   assert.deepEqual(results[0].matches, [1, 2]);
   assert.deepEqual(seen.filter(u => u.pathname === '/-/v1/search').map(u => u.searchParams.get('size')), ['60', '60', '60']);
@@ -190,7 +190,7 @@ test('recover a package below the public cutoff through two terms observed on th
   assert.equal(results[0].preferred, false);
   const lookups = seen.filter(u => u.pathname !== '/-/v1/search');
   assert.equal(lookups.filter(u => u.pathname === '/branded').length, 1);
-  assert.equal(lookups.length, 40);
+  assert.equal(lookups.length, 61);
   assert.match(results[0].evidence, /stylesheet transform/);
 });
 

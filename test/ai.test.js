@@ -165,3 +165,23 @@ test('protect metadata matches from crowded model pages before judging', async (
     assert.ok(ordered.slice(0, 20).some(item => item.name === '@mcp-layer/config' && item.evidence));
   }
 });
+
+test('prefer a documented abbreviation expansion over a generic phrase from the model', async () => {
+  const input = plan(['mcp config'], {});
+  const provider = {
+    id: 'registry',
+    search(term) {
+      if (term === 'read mcp config') return [
+        { name: 'generic', description: 'Read config', readme: 'Read config files. Read config files.' },
+      ];
+      if (term === 'mcp configuration') return [
+        { name: 'specific', description: 'MCP configuration', readme: 'Manage MCP configuration files.' },
+      ];
+      return [];
+    },
+  };
+  const search = await collect([provider], { ...input, terms: [...input.terms, 'read mcp config', 'mcp configuration'] },
+    { warnings: new Set(), offline: false, enrich: false });
+  const { ordered } = await rank(search, input, 20, 'all', ['read mcp config']);
+  assert.equal(ordered[0].name, 'specific');
+});
