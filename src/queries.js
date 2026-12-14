@@ -1,0 +1,122 @@
+/** @file Query planning and keyword selection for each provider. */
+/** @import { DiscoverOptions, InspectionCandidate } from '../index.js' */
+
+/**
+ * @typedef {object} SearchPlan
+ * @property {string[]} original - Distinct terms supplied by the caller.
+ * @property {string[]} terms - Original terms followed by explicit aliases.
+ * @property {string[]} prefer - Lowercase owner identities without duplicates.
+ */
+
+/** Maximum number of terms per provider, including aliases and automatic tags. */
+export const queryLimit = 8;
+
+/** Match the default number of results from npm search. */
+export const defaultLimit = 20;
+
+/** Review enough documentation for both batches of default finalists. */
+export const defaultReadmeLimit = defaultLimit * 2;
+
+/** Maximum results in a single provider page and in the final report. */
+export const maxLimit = 60;
+
+/**
+ * Check both user queries and profile aliases before sending them to providers.
+ *
+ * @param {unknown} value - Proposed search term.
+ * @returns {boolean} Whether the term is printable and within the length limit.
+ */
+function validTerm(value) {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 180 && !/\p{Cc}/u.test(value);
+}
+
+/**
+ * Expand the longest matching suffix once. Original queries take priority over aliases.
+ *
+ * @param {string[]} original - Distinct queries in input order.
+ * @param {Record<string, string>} aliases - Caller-supplied phrase replacements.
+ * @returns {string[]} Public searches within the provider budget.
+ */
+function expand(original, aliases) {
+  const terms = [...original];
+  const rules = Object.entries(aliases)
+    .map(([key, value]) => [key.trim().toLowerCase(), value.trim().toLowerCase()])
+    .sort(([a], [b]) => b.length - a.length);
+
+  for (const query of original) {
+    if (terms.length === queryLimit) break;
+    if (query.includes(':') || query.startsWith('@')) continue;
+    const text = query.toLowerCase();
+    const rule = rules.find(([key]) => text === key || text.endsWith(' ' + key));
+    if (!rule) continue;
+    const [key, value] = rule;
+    const alternate = text.slice(0, -key.length) + value;
+    if (alternate.length <= 180 && !terms.some(t => t.toLowerCase() === alternate)) terms.push(alternate);
+  }
+  return terms;
+}
+
+/**
+ * Validate the public search options before starting any provider requests.
+ *
+ * @param {readonly string[]} queries - Public search terms.
+ * @param {DiscoverOptions} options - Discovery options for this call.
+ * @returns {SearchPlan} Terms and owner identities in input order.
+ * @throws {TypeError} For malformed terms, preferences or judge options.
+ * @throws {RangeError} For an invalid result limit or too many preferred owners.
+ */
+export function plan(queries, options) {
+  const { limit = defaultLimit, readmeLimit = defaultReadmeLimit, prefer = [], aliases = {}, intent, judge, ai } = options;
+  if (!Array.isArray(queries) || !queries.length || queries.length > queryLimit || !queries.every(validTerm)) {
+    throw new TypeError('Supply 1 to 8 search terms of 1 to 180 characters each.');
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > maxLimit) {
+    throw new RangeError(`Use a limit from 1 to ${maxLimit}.`);
+  }
+  if (!Number.isInteger(readmeLimit) || readmeLimit < 0 || readmeLimit > 60) {
+    throw new RangeError('Use a README limit from 0 to 60.');
+  }
+  if (!Array.isArray(prefer) || prefer.some(p => typeof p !== 'string' || !/^@?[\w~-][\w.~-]{0,213}$/.test(p))) {
+    throw new TypeError('Use usernames or @scopes for prefer.');
+  }
+  const owners = [...new Set(prefer.map(p => p.toLowerCase()))];
+  if (owners.length > 12) throw new RangeError('Use up to 12 preferred identities.');
+  if (intent !== undefined && (typeof intent !== 'string' || !intent.trim() || intent.length > 1000)) {
+    throw new TypeError('Supply a short description of the task for intent.');
+  }
+  if (judge !== undefined && judge !== 'fm' && typeof judge !== 'function') {
+    throw new TypeError('Use fm or a function for judge.');
+  }
+  if (ai !== undefined && typeof ai !== 'boolean') throw new TypeError('Use a boolean for ai.');
+  if (ai === false && judge === 'fm') throw new TypeError('Cannot request the fm judge with AI disabled.');
+  if (!aliases || typeof aliases !== 'object' || Array.isArray(aliases) || !Object.entries(aliases).flat().every(validTerm)) {
+    throw new TypeError('Map each search phrase to one public alternate term in aliases.');
+  }
+  /** @type {string[]} */
+  const original = [];
+  for (const raw of queries) {
+    const term = raw.trim();
+    if (!original.some(q => q.toLowerCase() === term.toLowerCase())) original.push(term);
+  }
+  return { original, terms: expand(original, aliases), prefer: owners };
+}
+
+/**
+ * Give each distinct public candidate one vote per tag.
+ *
+ * @param {InspectionCandidate[]} items - Initial public hits from one provider.
+ * @param {string[]} queries - Terms already sent to that provider.
+ * @returns {string[]} Unused tags in order of frequency, with ties in first-seen order.
+ */
+export function popularTags(items, queries) {
+  const distinct = new Map(items.map(item => [item.id, item.keywords]));
+  const counts = new Map();
+  const used = new Set(queries.map(q => q.toLowerCase()));
+  for (const keywords of distinct.values()) {
+    for (const word of new Set(keywords.map(s => s.toLowerCase()))) {
+      if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(word) || used.has('keywords:' + word)) continue;
+      counts.set(word, (counts.get(word) ?? 0) + 1);
+    }
+  }
+  return [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a));
+}

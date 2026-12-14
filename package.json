@@ -1,0 +1,68 @@
+{
+  "name": "agent-packages",
+  "version": "0.1.0",
+  "description": "Find packages by capability across npm, GitHub and custom providers. Rank and verify results for coding agents.",
+  "author": "Arnout Kazemier",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "types": "./index.d.ts",
+  "bin": {
+    "agent-packages": "bin.js"
+  },
+  "files": [
+    "bin.js",
+    "index.js",
+    "index.d.ts",
+    "src"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/3rd-Eden/agent-packages.git"
+  },
+  "keywords": [
+    "npm",
+    "github",
+    "search",
+    "agents",
+    "dependencies",
+    "package-discovery",
+    "cli"
+  ],
+  "engines": {
+    "node": ">=22.12.0",
+    "npm": ">=10"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "check": "tsc",
+    "prepublishOnly": "npm run check && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/semver": "^7.8.0",
+    "@types/validate-npm-package-name": "^4.0.2",
+    "normalize-url": "^10.0.0",
+    "typescript": "^6.0.3"
+  },
+  "optionalDependencies": {
+    "fm-decisions": "0.1.0"
+  },
+  "dependencies": {
+    "@octokit/request": "^10.0.19",
+    "commander": "^15.1.0",
+    "git-url-parse": "^17.0.0",
+    "marked": "^18.4.1",
+    "minisearch": "^7.2.0",
+    "p-limit": "^7.3.3",
+    "semver": "^7.8.6",
+    "stemmer": "^2.0.1",
+    "validate-npm-package-name": "^7.0.2",
+    "yaml": "^2.9.1"
+  }
+}
