@@ -40,11 +40,12 @@ async function readProfile(path) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     throw new TypeError('Use a YAML mapping for the profile.');
   }
-  const { maintainers = [], scopes = [], aliases } = config;
-  if (!Array.isArray(maintainers) || !Array.isArray(scopes) || scopes.some(s => typeof s !== 'string')) {
+  const { maintainers = [], contributors = [], scopes = [], aliases } = config;
+  if (!Array.isArray(maintainers) || !Array.isArray(contributors) ||
+      !Array.isArray(scopes) || scopes.some(s => typeof s !== 'string')) {
     throw new TypeError('Use lists of npm usernames and scopes in the profile.');
   }
-  return { prefer: [...maintainers, ...scopes.map(s => '@' + s.replace(/^@/, ''))], aliases };
+  return { prefer: [...maintainers, ...contributors, ...scopes.map(s => '@' + s.replace(/^@/, ''))], aliases };
 }
 
 /**
@@ -84,6 +85,7 @@ function printReport(report) {
 }
 
 const cli = new Command(manifest.name)
+  .addHelpText('after', '\nCreate an owner profile: agent-packages profile init [--profile <file>]')
   .version(manifest.version)
   .description('Search providers by capability. Searches npm and GitHub by default.')
   .argument('<query...>', 'Supply five distinct phrases for discovery. Quote each separately.')
@@ -100,29 +102,47 @@ const cli = new Command(manifest.name)
   .option('--verified-only', 'Only return results verified by their provider.')
   .option('--offline', 'Use offline providers and cached npm data. Skip GitHub checks.')
   .option('--json', 'Print results, warnings and exclusions as JSON.')
-  .exitOverride(error => process.exit(error.exitCode ? 2 : 0))
-  .parse();
+  .exitOverride(error => process.exit(error.exitCode ? 2 : 0));
 
-const { json, provider, profile = process.env.AGENT_PACKAGES_PROFILE, ...options } = cli.opts();
-if (process.env.GITHUB_TOKEN) {
-  options.github = request.defaults({ headers: { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } });
-}
+if (process.argv[2] === 'profile' && process.argv[3] === 'init') {
+  const init = new Command(manifest.name + ' profile init')
+    .description('Discover your npm account, scopes and recurring collaborators with npm and gh.')
+    .option('--profile <file>', 'Create a YAML profile without overwriting an existing file.',
+      process.env.AGENT_PACKAGES_PROFILE || '.agent-packages.yml')
+    .allowExcessArguments(false)
+    .exitOverride(error => process.exit(error.exitCode ? 2 : 0))
+    .parse(process.argv.slice(4), { from: 'user' });
+  const { profile } = init.opts();
+  try {
+    const { initProfile } = await import('./src/profile.js');
+    await initProfile(profile);
+    console.log(`Created ${profile}. Review the owners before using --profile.`);
+  } catch (error) {
+    init.error(error instanceof Error ? error.message : 'Cannot create profile.', { exitCode: 2 });
+  }
+} else {
+  cli.parse();
+  const { json, provider, profile = process.env.AGENT_PACKAGES_PROFILE, ...options } = cli.opts();
+  if (process.env.GITHUB_TOKEN) {
+    options.github = request.defaults({ headers: { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } });
+  }
 
-try {
-  if (profile) {
-    const { prefer, aliases } = await readProfile(profile);
-    options.prefer.push(...prefer);
-    options.aliases = aliases;
+  try {
+    if (profile) {
+      const { prefer, aliases } = await readProfile(profile);
+      options.prefer.push(...prefer);
+      options.aliases = aliases;
+    }
+    if (provider.length) {
+      /** @type {string[]} */
+      const sources = provider;
+      options.providers = await Promise.all(sources.map(source => loadProvider(source, options.github)));
+    }
+    const report = await discover(cli.args, options);
+    if (json) console.log(JSON.stringify(report));
+    else printReport(report);
+    if (!report.results.length) process.exitCode = 1;
+  } catch (error) {
+    cli.error(error instanceof Error ? error.message : 'Cannot load the selected provider.', { exitCode: 2 });
   }
-  if (provider.length) {
-    /** @type {string[]} */
-    const sources = provider;
-    options.providers = await Promise.all(sources.map(source => loadProvider(source, options.github)));
-  }
-  const report = await discover(cli.args, options);
-  if (json) console.log(JSON.stringify(report));
-  else printReport(report);
-  if (!report.results.length) process.exitCode = 1;
-} catch (error) {
-  cli.error(error instanceof Error ? error.message : 'Cannot load the selected provider.', { exitCode: 2 });
 }

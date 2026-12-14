@@ -11,6 +11,12 @@
 /** Maximum number of terms per provider, including aliases and automatic tags. */
 export const queryLimit = 8;
 
+/** Maximum combined number of preferred maintainers and scopes. */
+export const ownerLimit = 12;
+
+/** Allowed npm username or scope name without the @ prefix. */
+export const ownerName = /^[\w~-][\w.~-]{0,213}$/;
+
 /** Match the default number of results from npm search. */
 export const defaultLimit = 20;
 
@@ -73,11 +79,11 @@ export function plan(queries, options) {
   if (readmeLimit !== undefined && readmeLimit !== 'all' && (!Number.isSafeInteger(readmeLimit) || readmeLimit < 0)) {
     throw new RangeError('Use a nonnegative integer or all for the README limit.');
   }
-  if (!Array.isArray(prefer) || prefer.some(p => typeof p !== 'string' || !/^@?[\w~-][\w.~-]{0,213}$/.test(p))) {
+  if (!Array.isArray(prefer) || prefer.some(p => typeof p !== 'string' || !ownerName.test(p.replace(/^@/, '')))) {
     throw new TypeError('Use usernames or @scopes for prefer.');
   }
   const owners = [...new Set(prefer.map(p => p.toLowerCase()))];
-  if (owners.length > 12) throw new RangeError('Use up to 12 preferred identities.');
+  if (owners.length > ownerLimit) throw new RangeError(`Use up to ${ownerLimit} preferred identities.`);
   if (intent !== undefined && (typeof intent !== 'string' || !intent.trim() || intent.length > 1000)) {
     throw new TypeError('Supply a short description of the task for intent.');
   }

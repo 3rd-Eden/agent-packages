@@ -48,13 +48,22 @@ const registryKeys = new Set([
 ]);
 
 /**
+ * Locate npm's JavaScript entry point for the active Node installation.
+ * @param {NodeJS.Platform} [platform] - Host operating system.
+ * @param {string} [cli] - CLI path supplied by npm.
+ */
+export function npmCli(platform = process.platform, cli = process.env.npm_execpath) {
+  if (cli?.endsWith('npm-cli.js')) return cli;
+  const modules = platform === 'win32' ? 'node_modules' : '../lib/node_modules';
+  return resolve(dirname(process.execPath), modules, 'npm/bin/npm-cli.js');
+}
+
+/**
  * Load project, user and global npm settings. Limit flattening to
  * registry settings so npm lifecycle defaults cannot change the host environment.
  */
 async function registryOptions() {
-  const cli = process.env.npm_execpath;
-  const npmPath = cli?.endsWith('npm-cli.js') ? resolve(dirname(cli), '..')
-    : resolve(dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm' : '../lib/node_modules/npm');
+  const npmPath = resolve(dirname(npmCli()), '..');
   const config = new Config({
     ...settings, npmPath, cwd: process.cwd(), env: { ...process.env }, argv: [],
     flatten(data, target) {
