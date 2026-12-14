@@ -1,7 +1,7 @@
 /** @file Public entry point for package discovery. */
 /** @import { DiscoverOptions, SearchReport } from './index.js' */
 
-import { defaultLimit, defaultReadmeLimit, plan } from './src/queries.js';
+import { defaultLimit, plan } from './src/queries.js';
 import { hasFM, suggest } from './src/ai.js';
 import { collect } from './src/search.js';
 import { rank } from './src/rank.js';
@@ -27,7 +27,7 @@ export { fmJudge } from './src/judge.js';
 export async function discover(queries, options = {}) {
   const {
     github, providers = [npmProvider({ github }), githubProvider({ github })],
-    limit = defaultLimit, enrich = true, readmeLimit = defaultReadmeLimit,
+    limit = defaultLimit, enrich = true, readmeLimit = 'all',
     intent, verifiedOnly = false, offline = process.env.npm_config_offline === 'true',
   } = options;
   const input = plan(queries, options);
@@ -43,7 +43,7 @@ export async function discover(queries, options = {}) {
     : { expansion: local ? 'skipped' : inactive, phrases: [] };
   const terms = [...input.terms, ...expansion.phrases];
   const search = await collect(providers, { ...input, terms }, { offline, enrich, warnings });
-  const ranked = await rank(search, input, limit, readmeLimit);
+  const ranked = await rank(search, input, limit, readmeLimit, expansion.phrases);
   const { ordered, status } = await rerank(ranked, { judge, intent: intent ?? input.original.join(' '), warnings });
   const report = await verify(ordered, search.contexts, { limit, verifiedOnly, offline, warnings });
   const outcome = typeof judge === 'function' ? 'custom' : judge ? status : inactive;

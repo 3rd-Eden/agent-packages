@@ -1,9 +1,11 @@
-/** @file Query the installed npm client with its registry, credentials and cache. */
+/** @file Use the same npm settings for search, documentation and verification. */
 /** @import { ProviderContext } from '../../../index.js' */
 
-import { execFile } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import { promisify } from 'node:util';
+import { redactLog } from '@npmcli/redact';
+import Config from '@npmcli/config';
+import settings from '@npmcli/config/lib/definitions/index.js';
+import registry from 'npm-registry-fetch';
+import { dirname, resolve } from 'node:path';
 
 /**
  * @typedef {object} RegistryHit
@@ -18,96 +20,164 @@ import { promisify } from 'node:util';
 /**
  * @typedef {object} Manifest
  * @property {string} name - Published package name.
- * @property {string} version - Exact version returned by npm view.
+ * @property {string} version - Exact version from the registry.
  * @property {string} [description] - Published description.
  * @property {string[]} [keywords] - Release tags.
- * @property {string[]} [maintainers] - Maintainer identities from npm view.
+ * @property {{ username: string }[]} [maintainers] - Registry maintainers.
+ * @property {{ node?: string }} [engines] - Runtime requirements.
  * @property {string} [readme] - Registry documentation for the package.
  * @property {boolean | string} [deprecated] - Deprecation marker or message.
  * @property {string | { url: string, directory?: string }} [repository] - Published source location.
  */
 
-/** Run npm without a shell so each search term stays a single argument. */
-const run = promisify(execFile);
+/**
+ * @typedef {{
+ *   name: string, versions: Record<string, Manifest>, 'dist-tags'?: { latest?: string },
+ *   time?: { unpublished?: unknown }, readme?: string, maintainers?: Manifest['maintainers']
+ * }} PackageDocument
+ */
+
+/** Store one configuration promise per provider session. */
+const configuration = Symbol('npm configuration');
+
+/** Registry options that npm can apply without setting lifecycle variables. */
+const registryKeys = new Set([
+  'registry', 'scope', 'cache', 'offline', 'prefer-offline', 'prefer-online',
+  'proxy', 'https-proxy', 'noproxy', 'strict-ssl', 'ca', 'cafile', 'cert', 'key',
+  'local-address', 'maxsockets',
+]);
 
 /**
- * Run npm outside the project under review. Separate user input from CLI flags.
- *
- * @param {'search' | 'view'} command - Registry operation.
- * @param {string[]} flags - Options controlled by the adapter.
- * @param {string[]} args - Search terms or package and manifest fields.
- * @param {boolean} offline - Restrict npm to the existing cache.
- * @param {AbortSignal} [signal] - Deadline for optional documentation.
- * @returns {Promise<string>} Raw stdout for the operation's parser.
+ * Load project, user and global npm settings. Limit flattening to
+ * registry settings so npm lifecycle defaults cannot change the host environment.
  */
-async function npm(command, flags, args, offline, signal) {
-  const options = [command, '--json', '--ignore-scripts', '--no-update-notifier', '--fetch-retries=0', '--fetch-timeout=6000'];
-  if (offline) options.push('--offline');
+async function registryOptions() {
   const cli = process.env.npm_execpath;
-  let executable = 'npm';
-  if (cli?.endsWith('npm-cli.js')) {
-    executable = process.execPath;
-    options.unshift(cli);
-  }
-  const { stdout } = await run(executable, [...options, ...flags, '--', ...args], {
-    cwd: tmpdir(), signal, timeout: 10000, maxBuffer: 4 * 1024 * 1024,
+  const npmPath = cli?.endsWith('npm-cli.js') ? resolve(dirname(cli), '..')
+    : resolve(dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm' : '../lib/node_modules/npm');
+  const config = new Config({
+    ...settings, npmPath, cwd: process.cwd(), env: { ...process.env }, argv: [],
+    flatten(data, target) {
+      const network = Object.entries(data).filter(([key]) =>
+        key.startsWith('//') || key.endsWith(':registry') || registryKeys.has(key));
+      settings.flatten(Object.fromEntries(network), target);
+    },
   });
-  return stdout;
+  await config.load();
+  for (const { loadError } of config.data.values()) {
+    if (loadError && /** @type {NodeJS.ErrnoException} */ (loadError).code !== 'ENOENT') throw loadError;
+  }
+  return config.flat;
 }
 
 /**
- * Read a search page. If npm redacts part of the JSON, keep only complete records.
- *
- * @param {string} term - Public term in npm search syntax.
- * @param {ProviderContext & { limit: number, from?: number }} options - Search page and warning handler.
- * @returns {Promise<RegistryHit[]>} Search records in registry order.
- * @throws {SyntaxError} If no complete records can be recovered.
+ * @param {Pick<ProviderContext, 'cache' | 'offline'>} context - Shared npm session.
  */
-export async function searchPage(term, { offline, from, limit, warn }) {
-  const flags = [`--searchlimit=${limit}`];
-  if (from) flags.push(`--searchopts=from=${from}`);
-  const stdout = await npm('search', flags, [term], offline);
-  try {
-    return JSON.parse(stdout);
-  } catch (error) {
-    if (!stdout.trim().startsWith('[') || !stdout.trim().endsWith(']')) throw error;
-    const records = [];
-    for (const line of stdout.split('\n')) {
-      if (!line.startsWith('{')) continue;
+async function optionsFor({ cache, offline }) {
+  if (!cache.has(configuration)) cache.set(configuration, registryOptions());
+  const config = /** @type {Awaited<ReturnType<typeof registryOptions>>} */ (await cache.get(configuration));
+  return {
+    ...config, registry: String(config.registry), headers: { accept: 'application/json' },
+    offline: offline || config.offline, fetchRetries: 0, timeout: 6000,
+  };
+}
+
+/** @param {string} address - npm registry base URL, including any path prefix. */
+function endpoint(address) {
+  const url = new URL(address);
+  if (!['http:', 'https:'].includes(url.protocol) || url.search || url.hash) {
+    throw new Error('Invalid npm registry URL.');
+  }
+  url.pathname = url.pathname.replace(/\/+$/, '') + '/';
+  return url.href;
+}
+
+/**
+ * Give each registry its own search pages and follow-up queries. Keep the
+ * same cache and credentials for the entire npm session.
+ * @param {ProviderContext} context - Shared npm session.
+ */
+export async function registryContexts(context) {
+  const options = await optionsFor(context);
+  const addresses = new Set([endpoint(options.registry)]);
+  for (const [key, value] of Object.entries(options)) {
+    if (key.startsWith('@') && key.endsWith(':registry')) {
       try {
-        records.push(JSON.parse(line));
+        addresses.add(endpoint(String(value)));
       } catch {
-        // A redacted record has no reliable identity.
+        context.warn('Skipped an invalid scoped registry URL.');
       }
     }
-    if (!records.length) throw error;
-    warn('npm returned incomplete search data. Some packages may be missing.');
-    return records;
   }
+  return [...addresses].map(address => ({ ...context, address }));
 }
 
 /**
- * Reuse the exact release from a README lookup during verification. Cache only
- * complete replies so inspection can retry without a large or missing README.
+ * Use the npm search endpoint and its standard ranking weights. Accept a
+ * release only from the registry npm would use to install that package.
+ * @param {string} term - Search text or owner filter.
+ * @param {ProviderContext & { address?: string, limit: number, from?: number }} context - Search page.
+ */
+export async function searchPage(term, context) {
+  const options = await optionsFor(context);
+  const address = context.address ?? endpoint(options.registry);
+  const { limit, from = 0 } = context;
+  /** @param {string} name - Package or scope probe. */
+  function belongs(name) {
+    try {
+      return endpoint(registry.pickRegistry(name, options)) === address;
+    } catch {
+      return false;
+    }
+  }
+  // Keep explicit scope and package lookups on their npm registry.
+  if (/^@[\w.-]+(?:\/[\w.~-]+)?$/.test(term) && !belongs(term.includes('/') ? term : term + '/pkg')) {
+    return { hits: [], full: false };
+  }
+  const query = { text: term.toLowerCase(), size: limit, from, quality: 0.65, popularity: 0.98, maintenance: 0.5 };
+  const page = /** @type {{ objects: { package: RegistryHit }[] }} */ (await registry.json('-/v1/search', {
+    ...options, registry: address, query,
+  }));
+  if (!Array.isArray(page.objects)) throw new Error('Invalid registry search response.');
+  const hits = [];
+  for (const record of page.objects.slice(0, limit)) {
+    const pkg = record?.package;
+    if (typeof pkg?.name !== 'string' || typeof pkg.version !== 'string') {
+      context.warn('npm returned incomplete search data. Some packages may be missing.');
+    } else if (belongs(pkg.name)) {
+      if (typeof pkg.description === 'string') pkg.description = redactLog(pkg.description);
+      hits.push(pkg);
+    }
+  }
+  return { hits, full: page.objects.length >= limit };
+}
+
+/**
+ * Read the full package document once. Keep only the selected release and
+ * package README so other versions do not stay in memory during ranking.
  *
- * @param {string} name - Package name from npm search.
- * @param {string} version - Published version to inspect.
+ * @param {string} name - Validated package name.
+ * @param {string} version - Exact search version or latest for a workspace.
  * @param {ProviderContext} context - Registry cache and offline policy.
- * @param {AbortSignal} [signal] - Include the package README within this deadline.
- * @returns {Promise<Manifest & { 'engines.node'?: string }>} Selected manifest fields.
- * @throws {Error} If npm returns metadata for a different release.
+ * @param {AbortSignal} [signal] - Optional README deadline.
+ * @returns {Promise<Manifest>} Metadata for the selected release.
  */
 export async function view(name, version, { cache, offline }, signal) {
   const key = 'release:' + name + '@' + version;
   if (cache.has(key)) return /** @type {Manifest} */ (cache.get(key));
-  const fields = ['name', 'version', 'deprecated', 'engines.node', 'repository'];
-  if (version === 'latest') fields.push('description', 'keywords', 'maintainers');
-  if (signal) fields.push('readme');
-  const stdout = await npm('view', [], [`${name}@${version}`, ...fields], offline, signal);
-  const manifest = JSON.parse(stdout);
-  if (manifest.name !== name || (version !== 'latest' && manifest.version !== version)) {
+  const options = { ...await optionsFor({ cache, offline }), spec: name, signal };
+  const doc = /** @type {PackageDocument} */ (await registry.json(name.replace('/', '%2f'), options));
+  const exact = version === 'latest' ? doc['dist-tags']?.latest : version;
+  const pkg = exact && doc.versions?.[exact];
+  if (doc.name !== name || doc.time?.unpublished || !pkg || pkg.name !== name || pkg.version !== exact) {
     throw new Error('Inconsistent package metadata.');
   }
+  const manifest = {
+    name, version: pkg.version, deprecated: pkg.deprecated, engines: pkg.engines,
+    repository: pkg.repository, description: pkg.description, keywords: pkg.keywords,
+    maintainers: doc.maintainers ?? pkg.maintainers,
+    readme: typeof doc.readme === 'string' ? redactLog(doc.readme) : undefined,
+  };
   cache.set(key, manifest);
   return manifest;
 }

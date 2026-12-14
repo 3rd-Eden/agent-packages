@@ -16,6 +16,14 @@ for (const [full, short] of Object.entries(dictionary)) {
 }
 
 /**
+ * Match dictionary expansions when measuring coverage of the caller's words.
+ * @param {string} word - Lowercase query token.
+ */
+export function wordForms(word) {
+  return [word, ...(expansions.get(word) ?? [])];
+}
+
+/**
  * Skip scoped names, punctuation, filters and long queries.
  * @param {string} term - Public query.
  */

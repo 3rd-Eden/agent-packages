@@ -52,7 +52,7 @@ export interface SearchContext extends ProviderContext {
   keyword: boolean;
 }
 
-/** Shared deadline for optional documentation requests during one search. */
+/** Deadline for one documentation request. */
 export interface ReadmeContext extends ProviderContext {
   /** Stop fetching documentation when the time budget expires. */
   signal: AbortSignal;
@@ -138,8 +138,8 @@ export interface DiscoverOptions {
   limit?: number;
   /** Search additional phrases and up to two tags per provider. Defaults to true. */
   enrich?: boolean;
-  /** Maximum candidates to review through READMEs, from 0 to 60. Defaults to 40. */
-  readmeLimit?: number;
+  /** Review all eligible READMEs by default. Supply a count to limit review or 0 to skip it. */
+  readmeLimit?: number | 'all';
   /** Exclude candidates with unknown status. Defaults to false. */
   verifiedOnly?: boolean;
   /** Skip online providers. Defaults to the npm offline setting. */

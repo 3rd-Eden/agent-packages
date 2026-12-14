@@ -93,7 +93,7 @@ test('use the README budget across independent pages and keep fallback order on 
   const disabled = await discover(['read rows', 'parse stream'], { ...options, readmeLimit: 0 });
   assert.deepEqual(disabled.results, report.results);
   assert.equal(calls.length, 2);
-  for (const readmeLimit of [-1, 61, 1.5]) {
+  for (const readmeLimit of [-1, 1.5, '61', 'many', null, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
     await assert.rejects(discover(['read rows'], { ...options, readmeLimit }), RangeError);
   }
   await assert.rejects(discover(['read rows'], { providers: [{ ...provider, readme: true }] }), TypeError);
@@ -191,4 +191,28 @@ test('merge a verified repository redirect and fill the vacant place', async () 
   assert.deepEqual(report.results.map(item => item.name), ['prism', 'other']);
   assert.deepEqual(report.results[0].sources, ['repository', 'registry']);
   assert.equal(report.results[0].version, '2.0.0');
+});
+
+test('review past both old count limits and honor explicit caps', async () => {
+  for (const [readmeLimit, expected] of [[undefined, 120], ['all', 120], [75, 75], [0, 0]]) {
+    const calls = new Set();
+    const signals = new Set();
+    const provider = {
+      id: 'catalog',
+      search(term) {
+        return Array.from({ length: 60 }, (_, i) => ({ name: (term === 'read samples' ? 'first-' : 'second-') + i }));
+      },
+      readme(item, { signal }) {
+        calls.add(item.name);
+        signals.add(signal);
+        if (item.name === 'first-59') return 'Extract audio samples and read waveform data.';
+      },
+    };
+    const report = await discover(['read samples', 'extract audio'], {
+      providers: [provider], enrich: false, readmeLimit,
+    });
+    assert.equal(calls.size, expected);
+    assert.equal(signals.size, expected);
+    if (expected === 120) assert.equal(report.results[0].name, 'first-59');
+  }
 });

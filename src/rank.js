@@ -136,10 +136,11 @@ function matchOwners(candidates, terms, documents) {
  * @param {Collection} collection - Ordered provider pages and their public terms.
  * @param {SearchPlan} plan - Terms eligible for exact and preferred matches.
  * @param {number} limit - Shortlist size used to cap preferred matches.
- * @param {number} readmeLimit - Maximum candidates to review through documentation.
+ * @param {number | 'all' | undefined} readmeLimit - Optional cap or full review.
+ * @param {string[]} [model] - Model suggestions to exclude from the protected review slots.
  * @returns {Promise<Ranking>} Candidate order before judging and inspection.
  */
-export async function rank(collection, { original, terms, prefer }, limit, readmeLimit) {
+export async function rank(collection, { original, terms, prefer }, limit, readmeLimit, model = []) {
   const { queries, contexts } = collection;
   const { candidates, sources, votes } = merge(collection, prefer);
   const entries = [...candidates.values()];
@@ -152,21 +153,35 @@ export async function rank(collection, { original, terms, prefer }, limit, readm
   const catalog = entries.filter(item => !item.matches.length && item.preferred);
   const seeds = catalog.length <= 6 ? catalog : summaries(catalog, query, true).slice(0, 6);
   const metadata = summaries(publicHits, [...phrases, ...alternates].join(','));
-  const heads = votes.flatMap(page => page.items.slice(0, 1));
+  const caller = votes.filter(page => page.index < terms.length);
+  const automatic = votes.filter(page => page.index >= terms.length);
   const retrieved = fuse([...votes, { index: queries.length, items: metadata }]);
 
-  // Review a hit from each public page before filling the remaining places.
-  const extra = votes.filter(page => alternates.includes(queries[page.index]));
-  const selected = [...direct, ...seeds, ...heads];
-  const sample = explore(extra, [...selected, ...metadata], Math.floor(readmeLimit / 3));
+  // Keep the strongest caller hits and metadata matches ahead of exploratory
+  // reads. Model queries must not change the order within these two groups.
+  // Scale priority groups with the shortlist without limiting the queue.
+  const priority = typeof readmeLimit === 'number' ? readmeLimit : limit * 2;
+  const share = Math.ceil(priority / 4);
+  const requested = new Set(caller.flatMap(page => page.items));
+  const primary = summaries([...requested], query);
+  const stable = model.length
+    ? summaries(publicHits.filter(item => item.matches.some(i => !model.includes(queries[i]))),
+      [...phrases, ...alternates.filter(term => !model.includes(term))].join(','))
+    : metadata;
+  const selected = [
+    ...direct, ...seeds, ...caller.flatMap(page => page.items.slice(0, 1)),
+    ...primary.slice(0, share), ...stable.slice(0, share),
+    ...automatic.flatMap(page => page.items.slice(0, 1)),
+  ];
+  const extra = automatic.filter(page => alternates.includes(queries[page.index]));
+  const sample = explore(extra, [...selected, ...metadata], Math.floor(priority / 3));
   const pool = [...new Set([...selected, ...sample, ...retrieved])];
-  const documents = query && readmeLimit && direct.length < limit
+  const documents = query && readmeLimit !== 0 && (direct.length < limit || readmeLimit === 'all')
     ? await readmes(pool, sources, contexts, readmeLimit)
     : new Map();
-  const passages = evidence(documents, phrases, alternates);
+  const passages = evidence(documents, phrases, alternates, stable);
   // A candidate found only by automatic searches needs documentation
   // before it can compete with the original search results.
-  const requested = new Set(publicHits.filter(item => item.matches.some(i => i < terms.length)));
   const signals = votes.map(page => page.index < terms.length ? page : {
     index: page.index, items: page.items.filter(item => item.evidence && !requested.has(item)),
   });

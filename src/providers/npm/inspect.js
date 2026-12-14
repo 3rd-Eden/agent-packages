@@ -23,7 +23,7 @@ export async function inspect(item, context, github) {
   const repository = typeof manifest.repository === 'string' ? { url: manifest.repository } : manifest.repository;
   const url = repositoryUrl(repository?.url);
   const metadata = {
-    node: field(manifest['engines.node'], 100),
+    node: field(manifest.engines?.node, 100),
     directory: field(repository?.directory, 160),
     repository: url,
   };

@@ -10,7 +10,7 @@ import { request } from '@octokit/request';
 import { parse } from 'yaml';
 import manifest from './package.json' with { type: 'json' };
 import { discover, githubProvider, npmProvider } from './index.js';
-import { defaultLimit, defaultReadmeLimit, maxLimit } from './src/queries.js';
+import { defaultLimit, maxLimit } from './src/queries.js';
 
 /**
  * Collect repeated options in command-line order.
@@ -92,7 +92,8 @@ const cli = new Command(manifest.name)
   .option('--judge <mode>', 'Request the fm judge explicitly and warn if unavailable.')
   .option('--no-ai', 'Disable automatic local query expansion and judging.')
   .option('--no-enrich', 'Skip automatic phrase and tag searches.')
-  .option('--readme-limit <count>', 'Review up to 60 READMEs. Use 0 to skip.', Number, defaultReadmeLimit)
+  .option('--readme-limit <count|all>', 'Review all eligible READMEs by default. Supply a count to limit review or 0 to skip it.',
+    value => value === 'all' ? value : Number(value))
   .option('-l, --limit <count>', `Return 1 to ${maxLimit} results.`, Number, defaultLimit)
   .option('-p, --prefer <identity>', 'Prefer a username or @scope. Repeat for more.', append, [])
   .option('--profile <file>', 'Read maintainers, scopes and aliases from a YAML file.')

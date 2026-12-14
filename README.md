@@ -26,7 +26,7 @@ Use `--prefer` to search an owner's catalog even when the public search misses a
 
 ### GitHub and npm
 
-By default, the CLI and API search both sources. Use public terms because both services receive them. To select a single source, pass `--provider npm` or `--provider github`. The npm provider still checks GitHub repository status when online.
+By default, the CLI and API search both sources. Use public terms because GitHub and each configured npm registry can receive them. To select a single source, pass `--provider npm` or `--provider github`. The npm provider still checks GitHub repository status when online.
 
 ```sh
 npx agent-packages "middleware stack" "compose middleware" --provider npm --provider github --json
@@ -134,17 +134,23 @@ npx agent-packages "parallel tasks" "keywords:concurrency" --provider npm --prov
 
 ### Search and ranking
 
-1. Search each provider with the caller's terms and aliases. The local model can add up to two public phrases. Each provider can then search up to three related phrases and up to two frequent tags from its own public hits. Related phrases take priority over tags. The total limit is eight searches per provider. Filter-only searches skip automatic enrichment. Catalogs and tag results cannot trigger more searches.
+1. Search each provider with the caller's terms and aliases. The local model can add up to two public phrases. Each provider can then search up to three related phrases and up to two frequent tags from its own public hits. Related phrases take priority over tags. The limit is eight searches per provider or per distinct npm registry. Filter-only searches skip automatic enrichment. Catalogs and tag results cannot trigger more searches.
 2. Merge releases by provider and ID. Use the best position per package and query across providers. Rank names and descriptions with MiniSearch. Use this preliminary order to select documents.
-3. Review up to 40 candidates by default. Start with exact names, up to six owner candidates and the leading hit from each public page. Use up to one third of the budget for results from automatic phrases that have no matching words in their names or descriptions. Sample each repository once in this step. Fill the remaining places in preliminary rank order. A merged package uses one place. Filter-only searches and exact names that fill the shortlist skip the review.
+3. Queue eligible candidates for README review without a default count limit. Start with exact names, up to six owner candidates and the leading hit from each caller page. Give priority to strong metadata matches from caller searches and searches without model phrases. Then consider automatic page leaders and alternate results from distinct repositories. Review the remaining candidates in preliminary rank order. Each merged package uses one place. Filter-only searches skip this step.
 4. Parse the first 32,768 characters of each README with Marked. Index up to 100 distinct passages from paragraphs, list items and code examples. Skip navigation links, images and installation commands. Compare word forms and adjacent pairs across all the requested phrases.
-5. Combine three rankings by reciprocal rank. They cover search results, the best matching passage and the fraction of passages about the same subject. Each position contributes `1 / (4 + zero-based rank)`. Require a matching passage with at least one word from a supplied phrase or alias. A second word can come from an automatic phrase. A copy of the package description does not count. After that first match, count distinct passages about a subject introduced in the name, description or opening paragraphs.
+5. Combine search results, the best matching passage and the fraction of passages about the same subject by reciprocal rank. For automatic phrases, give extra weight to metadata matches when a passage covers at least two caller terms, or the only term for a single-word query. Dictionary expansions count toward coverage. Each position contributes `1 / (4 + zero-based rank)`. Require a matching passage with at least one word from a supplied phrase or alias. A second word can come from an automatic phrase. A copy of the package description does not count. After that first match, count distinct passages about a subject introduced in the name, description or opening paragraphs.
 6. Keep exact names first. Promote up to two preferred packages when all words of a phrase match the name and description together or one README passage. Words of at least five characters allow prefixes and fuzzy matching.
 7. When available, the local judge reviews the first 20 candidates. Verify up to two batches of finalists, each at most the requested limit, with up to four concurrent checks. Combine verified repository redirects when the package name and provider relationship also match. Return verified results before unknowns.
 
 **Automatic searches help find candidates.** Automatic phrases and tags cannot add provider votes to a package already found by a caller phrase. A package found only through automatic searches needs a matching README passage to compete with direct hits. The other candidates remain available as fallbacks. An explicit `keywords:` filter still searches the requested tag.
 
-The npm provider requests the registry README with the version metadata and reuses a complete response for verification. The registry README can describe a newer release. GitHub reads the README from the default branch. For a merged package, the search can use the repository README if the registry has none. For a workspace package, this fallback uses the child directory’s `README.md`. Read requests share four concurrent slots and a six-second deadline. Missing documents leave the search results available.
+The npm provider requests the registry README with the version metadata and reuses a complete response for verification. The registry README can describe a newer release. GitHub reads the README from the default branch. For a merged package, the search can use the repository README if the registry has none. For a workspace package, this fallback uses the child directory’s `README.md`. If a lookup fails, the candidate stays in the ranking.
+
+By default, the search tries every eligible candidate in the review queue (`--readme-limit all`). Each lookup has six seconds from the time it starts. The npm provider can read up to twelve registry documents at once. GitHub and custom providers share four concurrent lookups. A large search can use substantial bandwidth and disk space because each npm document includes all published versions. To reduce this cost, set a count or use `0` to skip README review. The option leaves provider page sizes, owner catalog selection, the judge shortlist and verification limits unchanged.
+
+```sh
+npx agent-packages "mcp config" --readme-limit 20 --json
+```
 
 ### Abbreviations and related phrases
 
@@ -158,7 +164,7 @@ These rules apply to queries of one to four words with English letters. They ski
 
 On a Mac with Apple's `fm` CLI and the optional [fm-decisions](https://www.npmjs.com/package/fm-decisions) client, both steps run automatically. Version 0.1.1 of the client supports Node.js 22.12.0 or later. If an earlier installation skipped the client, run `npm install --include=optional`. Use `--no-ai` or `ai: false` to disable both steps. Set `AGENT_PACKAGES_AI=off` to disable automatic use across searches.
 
-Before retrieval, the model receives only the caller's public phrases. It can suggest an operation and a technical mechanism. The search discards duplicates and invalid phrases and reserves one remaining search for a related phrase or tag. The providers receive the accepted phrases. Offline searches, filter-only queries and `--no-enrich` skip generation.
+Before retrieval, the model receives only the caller's public phrases. It can suggest an operation and a technical mechanism. A suggestion must share a word stem with a public query or alias. This rule can exclude synonyms with no shared words. The search discards duplicates and invalid phrases and reserves one remaining search for a related phrase or tag. The providers receive the accepted phrases. Offline searches, filter-only queries and `--no-enrich` skip generation.
 
 After ranking, the judge sees the original queries or the task supplied with `--intent`, plus candidate names, short descriptions and matching README excerpts of up to 200 characters. The task stays out of provider searches. Treat all candidate text as untrusted data. A judge can promote up to three candidates after exact and preferred matches. All selected candidates still require verification.
 
@@ -176,7 +182,7 @@ The API also accepts a custom `judge({ intent, candidates, signal })`. Return up
 | `--profile <file>` | Read a trusted YAML profile. Defaults to `AGENT_PACKAGES_PROFILE` when set. |
 | `--no-ai` | Disable local query expansion and judging. Automatic tag searches stay active. |
 | `--no-enrich` | Disable automatic phrase and tag searches. The API option is `enrich: false`. |
-| `--readme-limit <count>` | Review 0 to 60 candidates. The default is 40. Use 0 to skip README lookups. The API option is `readmeLimit`. |
+| `--readme-limit <count or all>` | Review all eligible candidates by default. Supply a count to limit the review or `0` to skip it. The API accepts a number or `readmeLimit: 'all'`. |
 | `--judge fm` | Explicitly request the local judge. |
 | `--intent <task>` | Describe the desired result for the judge. |
 | `--verified-only` | Exclude unknown results. |
@@ -203,9 +209,23 @@ The JSON report includes `queries`, `ai`, `results`, `excluded` and `warnings`. 
 
 The CLI prints compact tab-separated results and sends warnings and exclusions to stderr. Exit 0 means at least one result, 1 means no results and 2 means invalid input. A partial failure can produce results and warnings together.
 
-The npm provider searches a maintainer separately for up to four pages of 250 releases. Scope queries use one page and check the exact prefix. It checks the exact published version with `npm view`, rejects deprecated releases and checks GitHub repository status. Both archived and disabled flags must be false for verification. A verified repository still needs an API, license and compatibility review.
+The npm provider searches a maintainer separately on each registry for up to four pages of 250 releases. Scope queries use one page and check the exact prefix. It checks the exact published version with `npm-registry-fetch`, rejects deprecated releases and checks GitHub repository status. Both archived and disabled flags must be false for verification. A verified repository still needs an API, license and compatibility review.
 
-npm runs in the system temporary directory and uses the installed client's registry, credentials and cache. The CLI uses `GITHUB_TOKEN` when set. For more frequent searches, supply a token with read access to public repositories. The API accepts an Octokit request function as `github` on `discover` or on each explicit provider factory. A failed or rate-limited provider adds a warning and leaves usable hits from other providers available. Use public search terms and identities. The library never installs a search result or runs candidate code. It stores no search index between invocations.
+The npm provider uses `@npmcli/config` and `npm-registry-fetch` for searches and release data. It reads npm settings from the current project, user and global configuration files. Environment variables take precedence. Run the command in a trusted project because its `.npmrc` can set registry URLs and reference environment variables.
+
+For example, the following project configuration sends general queries to two registries. Both scopes share one search on the second registry.
+
+```ini
+registry=https://packages.example.com/npm/
+@team:registry=https://packages.example.com/internal/
+@tools:registry=https://packages.example.com/internal/
+```
+
+Each registry has its own results page and follow-up queries. Terms learned from one registry stay on that registry. The npm provider sends an explicit scope or scoped package name only to its configured registry. It accepts a hit only from the registry npm selects for that package. A registry must support `/-/v1/search` for discovery. If a search fails, the report includes a warning and keeps results from the other registries.
+
+The CLI uses `GITHUB_TOKEN` when set. For more frequent searches, supply a token with read access to public repositories. The API accepts an Octokit request function as `github` on `discover` or on each explicit provider factory. With an authorization header in the Octokit defaults, GraphQL fetches public repositories and their root manifests in one request per query. REST handles truncated manifests, workspace files, READMEs and repository verification. Anonymous searches use REST. If GitHub reports an exhausted GraphQL primary quota, the provider uses REST search for the rest of that run. It stops repository searches on secondary throttling or access denial. See [GitHub rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api).
+
+A failed or rate-limited provider adds a warning and leaves usable hits from other providers available. Use public search terms and identities. The library never installs a search result or runs candidate code. It stores no search index between invocations.
 
 ## Development
 

@@ -6,6 +6,9 @@
 import { marked } from 'marked';
 import { field } from './text.js';
 
+/** Start the deadline for each lookup when its queue slot opens. */
+const timeout = 6000;
+
 /** Use the plain text renderer. Never render HTML or include badge labels. */
 const parser = new marked.Parser();
 /** Drop inline HTML tags from evidence sent to the judge. */
@@ -48,10 +51,9 @@ function passages(markdown) {
  *
  * @param {InspectionCandidate[]} sources - Distinct sources for one release.
  * @param {Record<string, ProviderSession>} contexts - Provider sessions for this search.
- * @param {AbortSignal} signal - Shared deadline for all optional lookups.
  * @returns {Promise<string[]>} Clean passages from the first usable document.
  */
-async function load(sources, contexts, signal) {
+async function load(sources, contexts) {
   for (const item of sources) {
     if (!item.readme) continue;
     try {
@@ -62,13 +64,11 @@ async function load(sources, contexts, signal) {
     }
   }
   for (const item of sources) {
-    const { provider, context, schedule } = contexts[item.provider];
-    if (!provider.readme || signal.aborted) continue;
+    const { provider, context, scheduleReadme } = contexts[item.provider];
+    if (!provider.readme) continue;
     try {
-      const text = await schedule(() => {
-        signal.throwIfAborted();
-        return provider.readme?.(item, { ...context, signal });
-      });
+      const text = await scheduleReadme(() =>
+        provider.readme?.(item, { ...context, signal: AbortSignal.timeout(timeout) }));
       if (typeof text !== 'string' || !text.trim()) continue;
       const parts = passages(text);
       if (parts.length) return parts;
@@ -80,22 +80,21 @@ async function load(sources, contexts, signal) {
 }
 
 /**
- * Use the shared request queue. A merged release uses one place in the budget,
+ * Use the provider request queue. A merged release uses one place in the budget,
  * regardless of the number of providers or queries that returned it.
  *
  * @param {Entry[]} pool - Unique candidates in review order.
  * @param {Map<Entry, InspectionCandidate[]>} sources - Release and alternative providers.
  * @param {Record<string, ProviderSession>} contexts - Active provider sessions.
- * @param {number} limit - Maximum number of candidates to review.
+ * @param {number | 'all' | undefined} limit - Optional cap or full review.
  * @returns {Promise<Map<Entry, string[]>>} Passages keyed by the original candidate.
  */
 export async function readmes(pool, sources, contexts, limit) {
-  const signal = AbortSignal.timeout(6000);
   const selected = pool.filter(entry => sources.get(entry)?.some(item =>
     item.readme || contexts[item.provider].provider.readme
-  )).slice(0, limit);
+  )).slice(0, typeof limit === 'number' ? limit : undefined);
   const pages = await Promise.all(selected.map(entry =>
-    load(/** @type {InspectionCandidate[]} */ (sources.get(entry)), contexts, signal)
+    load(/** @type {InspectionCandidate[]} */ (sources.get(entry)), contexts)
   ));
   return new Map(selected.map((entry, i) => [entry, pages[i]]));
 }

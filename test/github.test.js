@@ -144,3 +144,52 @@ test('keep usable hits on rate limits and registry failures, and skip GitHub off
   assert.equal(report.results[0].provider, 'npm');
   assert.match(report.warnings.join(), /github: Skipped/);
 });
+
+test('use one authenticated GraphQL search for root manifests and REST for verification', async () => {
+  const calls = [];
+  const node = {
+    nameWithOwner: 'team/one', isPrivate: false, description: 'Read data',
+    object: { text: JSON.stringify({ name: 'reader' }) },
+    repositoryTopics: { nodes: [{ topic: { name: 'data' } }] },
+  };
+  const github = async (route, options) => {
+    calls.push(route);
+    if (route === 'POST /graphql') {
+      assert.equal(options.variables.first, 4);
+      assert.match(options.variables.q, /^"read data" .*is:public/);
+      const nodes = [node, { ...node, nameWithOwner: 'team/private', isPrivate: true },
+        { ...node, nameWithOwner: 'team/invalid', object: { text: '{' } },
+        { ...node, nameWithOwner: 'team/two', object: { isTruncated: true } }];
+      return { data: { data: { search: { nodes } } }, headers: {} };
+    }
+    if (route.includes('/contents/')) {
+      assert.equal(options.repo, 'two');
+      return { data: { type: 'file', encoding: 'base64', content: Buffer.from('{"name":"second"}').toString('base64') } };
+    }
+    return { data: { full_name: 'team/' + options.repo, archived: false, disabled: false } };
+  };
+  github.endpoint = { DEFAULTS: { headers: { authorization: 'test' } } };
+  const report = await discover(['read data'], { providers: [githubProvider({ github })], enrich: false, readmeLimit: 0 });
+  assert.deepEqual(report.results.map(hit => hit.name), ['reader', 'second']);
+  assert.deepEqual(report.warnings, []);
+  assert.deepEqual(calls, ['POST /graphql', 'GET /repos/{owner}/{repo}/contents/{path}',
+    'GET /repos/{owner}/{repo}', 'GET /repos/{owner}/{repo}']);
+});
+
+test('use REST after GraphQL primary exhaustion and stop on secondary throttling', async () => {
+  for (const reason of ['secondary', 'forbidden', 'primary']) {
+    const calls = [];
+    const github = async route => {
+      calls.push(route);
+      if (route === 'POST /graphql') return {
+        headers: reason === 'secondary' ? { 'retry-after': '60' } : { 'x-ratelimit-remaining': '0' },
+        data: { errors: [{ type: reason === 'forbidden' ? 'FORBIDDEN' : 'RATE_LIMITED' }] },
+      };
+      return { data: { items: [] } };
+    };
+    github.endpoint = { DEFAULTS: { headers: { authorization: 'test' } } };
+    const report = await discover(['read'], { providers: [githubProvider({ github })] });
+    assert.deepEqual(calls, reason === 'primary' ? ['POST /graphql', 'GET /search/repositories'] : ['POST /graphql']);
+    assert.equal(report.warnings.length, reason === 'primary' ? 0 : 1);
+  }
+});
