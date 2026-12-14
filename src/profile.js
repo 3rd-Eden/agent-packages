@@ -4,6 +4,7 @@ import { lstat, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import pLimit from 'p-limit';
 import { stringify } from 'yaml';
+import { npmCli } from './providers/npm/registry.js';
 import { repositoryUrl } from './providers/github/repository.js';
 import { ownerLimit, ownerName } from './queries.js';
 
@@ -144,6 +145,17 @@ export async function discoverOwners(name, registry, gh) {
 }
 
 /**
+ * On Windows, run npm with Node because execFile cannot launch npm.cmd directly.
+ * @param {NodeJS.Platform} [platform] - Host operating system.
+ * @param {string} [cli] - CLI path supplied by npm.
+ */
+export async function npmAccount(platform = process.platform, cli = process.env.npm_execpath) {
+  const [command, ...args] = platform === 'win32' ? [process.execPath, npmCli(platform, cli)] : ['npm'];
+  return run(command, [...args, 'whoami', '--registry=https://registry.npmjs.org/'], { timeout: 15000 })
+    .then(({ stdout }) => stdout.trim()).catch(() => '');
+}
+
+/**
  * Create a new profile without replacing existing preferences or aliases.
  * @param {string} path - Destination YAML file.
  */
@@ -152,9 +164,7 @@ export async function initProfile(path) {
     if (error.code !== 'ENOENT') throw error;
   })) throw new Error(`Profile already exists at ${path}. Use --profile to choose another file.`);
 
-  const account = await run('npm', ['whoami', '--registry=https://registry.npmjs.org/'], { timeout: 15000 })
-    .then(({ stdout }) => stdout.trim()).catch(() => '');
-  let name = account;
+  let name = await npmAccount();
   if (!ownerName.test(name)) {
     const user = await github('/user', '.login');
     const list = login.test(user) ? await github(`/users/${user}/repos?per_page=100`,

@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { parse } from 'yaml';
-import { discoverOwners, inferMaintainer } from '../src/profile.js';
+import { discoverOwners, inferMaintainer, npmAccount } from '../src/profile.js';
+import { npmCli } from '../src/providers/npm/registry.js';
 import { plan } from '../src/queries.js';
 
 const run = promisify(execFile);
@@ -85,10 +87,25 @@ test('keep generated profiles within the search budget', async () => {
   assert.equal(plan(['widget'], { prefer }).prefer.length, 12);
 });
 
+test('run npm whoami with Node on Windows, including paths with spaces', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'npm cli-'));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  const script = join(cwd, 'npm-cli.js');
+  await writeFile(script, `
+    const assert = require('node:assert/strict');
+    assert.deepEqual(process.argv.slice(2), ['whoami', '--registry=https://registry.npmjs.org/']);
+    console.log('mylogin');
+  `);
+  assert.equal(await npmAccount('win32', script), 'mylogin');
+  assert.equal(npmCli('win32', 'npm.cmd'), join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'));
+  await writeFile(script, "console.log('bogus'); process.exitCode = 1;");
+  assert.equal(await npmAccount('win32', script), '');
+});
+
 test('profile init uses the authenticated login, respects paths and protects existing YAML', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'profile-'));
   t.after(() => rm(cwd, { force: true, recursive: true }));
-  const env = { ...process.env, PATH: cwd + delimiter + process.env.PATH };
+  const env = { ...process.env, PATH: cwd, npm_execpath: join(cwd, 'npm-cli.js') };
   delete env.AGENT_PACKAGES_PROFILE;
   const mock = join(cwd, 'registry.mjs');
   await writeFile(mock, `
@@ -100,8 +117,8 @@ test('profile init uses the authenticated login, respects paths and protects exi
     };
   `);
   await writeFile(join(cwd, 'npm'), '#!/bin/sh\necho mylogin\n', { mode: 0o755 });
-  await writeFile(join(cwd, 'gh'), '#!/bin/sh\necho bogus\nexit 1\n', { mode: 0o755 });
-  const init = (...args) => run(process.execPath, ['--import', mock, cli, 'profile', 'init', ...args], { cwd, env });
+  await writeFile(env.npm_execpath, "console.log('mylogin');");
+  const init = (...args) => run(process.execPath, ['--import', pathToFileURL(mock).href, cli, 'profile', 'init', ...args], { cwd, env });
   await init();
   const expected = { maintainers: ['mylogin'], scopes: ['demo'], contributors: [] };
   const read = async file => parse(await readFile(join(cwd, file), 'utf8'));
@@ -115,6 +132,7 @@ test('profile init uses the authenticated login, respects paths and protects exi
   await init();
   assert.deepEqual(await read('env.yml'), expected);
   await writeFile(join(cwd, 'npm'), '#!/bin/sh\necho bogus\nexit 1\n');
+  await writeFile(env.npm_execpath, "console.log('bogus'); process.exitCode = 1;");
   await assert.rejects(init('--profile', 'failed.yml'), { code: 2, stderr: /npm login/ });
   assert.ok(!(await readdir(cwd)).includes('failed.yml'));
 });
