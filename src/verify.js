@@ -1,9 +1,10 @@
 /** @file Verify finalists with their original provider and apply result filters. */
 /** @import { Exclusion, Inspection, SearchReport, SearchResult } from '../index.js' */
 /** @import { Entry } from './rank.js' */
-/** @import { ProviderSession } from './search.js' */
+/** @import { ProviderSession, Collection } from './search.js' */
 
 import { field } from './text.js';
+import { search as npmSearch } from './providers/npm/index.js';
 
 /** Recognized responses from the provider inspection hook. */
 const statuses = new Set(['verified', 'unknown', 'deprecated', 'archived', 'disabled', 'unavailable']);
@@ -15,23 +16,33 @@ const statuses = new Set(['verified', 'unknown', 'deprecated', 'archived', 'disa
  * @param {ProviderSession} session - Session that supplied the hit.
  * @returns {Promise<SearchResult | Exclusion>} Report entry or exclusion with a reason.
  */
-async function check(item, { provider, context }) {
+async function check(item, { provider, context, stats, diagnostics, warn }) {
   const { id, name, version, preferred, source, sources, matches } = item;
   const identity = { provider: provider.id, id, name, version };
   /** @type {Inspection | null} */
   let info = { status: 'unknown' };
   if (provider.inspect) {
     try {
+      stats.inspections++;
       info = await provider.inspect(item, context);
     } catch {
       info = null;
     }
   }
   if (!info || !statuses.has(info.status)) {
-    context.warn('Missing metadata for ' + name + '.');
+    diagnostics.push({ code: 'INSPECTION_FAILED', provider: provider.id, name, retryable: true });
+    warn('Missing metadata for ' + name + '.');
     return { ...identity, status: 'metadata-unavailable' };
   }
   const { status } = info;
+  if (info.reason === 'limited') {
+    // One rate limit can affect hundreds of candidates in the same report.
+    if (!diagnostics.some(issue => issue.provider === provider.id && issue.code === 'RATE_LIMITED')) {
+      diagnostics.push({ code: 'RATE_LIMITED', provider: provider.id, retryable: true });
+    }
+  } else if (info.reason === 'unavailable') {
+    diagnostics.push({ code: 'INSPECTION_FAILED', provider: provider.id, name, retryable: true });
+  }
   if (status !== 'verified' && status !== 'unknown') return { ...identity, status };
   return {
     ...identity, preferred, source, sources, matches, status, description: field(item.description, 100),
@@ -72,21 +83,25 @@ function addVerified(results, hit, contexts) {
 }
 
 /**
- * Check at most two batches. Verified hits come first, preserving rank within each group.
+ * Fill the shortlist in rank order, subject to a separate inspection budget. Verified hits come first, preserving rank within each group.
  *
  * @param {Entry[]} ordered - Hits in final rank order.
- * @param {Record<string, ProviderSession>} contexts - Sessions keyed by provider ID.
- * @param {{ limit: number, verifiedOnly: boolean, offline: boolean, warnings: Set<string> }} options - Result filters.
+ * @param {Collection} search - Active providers and counters.
+ * @param {{ limit: number, verifyLimit?: number | 'all', verifiedOnly: boolean, offline: boolean, warnings: Set<string> }} options - Result filters.
  * @returns {Promise<Pick<SearchReport, 'results' | 'excluded'>>} Shortlist and inspection failures.
  */
-export async function verify(ordered, contexts, { limit, verifiedOnly, offline, warnings }) {
+export async function verify(ordered, { contexts, diagnostics, stats }, { limit, verifyLimit, verifiedOnly, offline, warnings }) {
+  stats.candidates = ordered.length;
+  const budget = typeof verifyLimit === 'number' ? Math.min(verifyLimit, ordered.length) : ordered.length;
   /** @type {SearchResult[]} */
   const verified = [];
   const unknown = [];
   /** @type {Exclusion[]} */
   const excluded = [];
-  for (let i = 0; i < Math.min(ordered.length, limit * 2) && verified.length < limit; i += limit) {
-    const batch = ordered.slice(i, i + limit);
+  while (stats.checked < budget && verified.length < limit) {
+    const end = Math.min(budget, stats.checked + limit - verified.length);
+    const batch = ordered.slice(stats.checked, end);
+    stats.checked = end;
     const results = await Promise.all(batch.map(item => {
       const session = contexts[item.provider];
       return session.schedule(() => check(item, session));
@@ -98,6 +113,15 @@ export async function verify(ordered, contexts, { limit, verifiedOnly, offline, 
     }
     if (offline && !verifiedOnly && verified.length + unknown.length >= limit) break;
   }
+  const filled = verified.length + (offline && !verifiedOnly ? unknown.length : 0) >= limit;
+  if (!filled && stats.checked < ordered.length) {
+    diagnostics.push({ code: 'VERIFY_LIMIT', retryable: false });
+    warnings.add('Verification limit reached. Increase the verification limit to check more candidates.');
+  }
+  if (offline && verifiedOnly && unknown.some(item => contexts[item.provider].provider.search === npmSearch)) {
+    diagnostics.push({ code: 'OFFLINE_VERIFICATION', provider: 'npm', retryable: false });
+    warnings.add('Offline npm results have unknown status. Search online or allow unverified results.');
+  }
   const pending = verifiedOnly ? unknown : unknown.slice(0, Math.max(0, limit - verified.length));
   if (verifiedOnly) {
     for (const { provider, id, name, version } of pending) {
@@ -105,10 +129,10 @@ export async function verify(ordered, contexts, { limit, verifiedOnly, offline, 
     }
   }
   if (pending.length && !offline) {
-    warnings.add('Check unverified results for ' + pending.map(item => item.name).join(', ') + '.');
+    if (!verifiedOnly) warnings.add('Check unverified results for ' + pending.map(item => item.name).join(', ') + '.');
     for (const item of pending) {
-      const { provider, context } = contexts[item.provider];
-      if (item.reason === 'limited' && provider.rateLimitMessage) context.warn(provider.rateLimitMessage);
+      const { provider, warn } = contexts[item.provider];
+      if (item.reason === 'limited' && provider.rateLimitMessage) warn(provider.rateLimitMessage);
     }
   }
   return { results: verifiedOnly ? verified.slice(0, limit) : [...verified, ...pending].slice(0, limit), excluded };

@@ -5,7 +5,7 @@
 import { readFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Command } from 'commander';
+import { Command, CommanderError } from 'commander';
 import { request } from '@octokit/request';
 import { parse } from 'yaml';
 import manifest from './package.json' with { type: 'json' };
@@ -81,30 +81,56 @@ function printReport(report) {
   }
   for (const warning of report.warnings) console.error(warning);
   for (const item of report.excluded) console.error(`Excluded ${item.provider} ${item.name} (${item.status}).`);
-  if (!report.results.length) console.error('No candidates. Try alternate terms or check registry access.');
+  if (report.results.length) return;
+  if (report.diagnostics.some(issue => issue.code === 'OFFLINE_VERIFICATION' || issue.code === 'VERIFY_LIMIT')) return;
+  if (!report.stats.searches) console.error('No searches ran. Check provider availability and offline settings.');
+  else if (!report.complete) console.error('Search incomplete. Check the warnings before retrying.');
+  else if (report.excluded.length) console.error('All checked candidates were excluded. Review their statuses.');
+  else console.error('No matches. Try another phrase or a keywords: tag.');
+}
+
+// Commander can reject input before it parses --json. Respect the option terminator.
+const args = process.argv.slice(2);
+const jsonOutput = args.slice(0, args.includes('--') ? args.indexOf('--') : args.length).includes('--json');
+
+/** @param {string} value - A count or the literal all. */
+function budget(value) {
+  return value === 'all' ? value : value.trim() ? Number(value) : NaN;
 }
 
 const cli = new Command(manifest.name)
-  .addHelpText('after', '\nCreate an owner profile: agent-packages profile init [--profile <file>]')
+  .configureOutput(jsonOutput ? { writeErr() {} } : {})
+  .exitOverride()
+  .addHelpText('after', `
+Examples:
+  agent-packages "plugin system" "middleware stack" --limit 3
+  agent-packages "limit parallel uploads" keywords:concurrency --json
+  agent-packages profile init [--profile <file>]
+
+Use public phrases. The npm provider can check GitHub even with --provider npm.
+Offline npm hits have unknown status and cannot pass --verified-only.
+Exit 0 returns matches, 1 returns none, 2 signals an error.
+Check complete and diagnostics in JSON even on exit 0. A provider can fail independently.`)
   .version(manifest.version)
   .description('Search providers by capability. Searches npm and GitHub by default.')
-  .argument('<query...>', 'Supply five distinct phrases for discovery. Quote each separately.')
+  .argument('<query...>', 'Supply 1 to 8 phrases. Quote each separately. Use keywords:tag to search a tag.')
   .option('--provider <source>', 'Use npm, github or a trusted absolute module path. Repeat to combine providers.', append, [])
   .option('--intent <task>', 'Describe a public task. Providers can receive task words by default.')
+  .option('--explicit', 'Search only supplied phrases. Skip aliases, catalogs, expansion and AI. Rank intent locally.')
   .option('--expand-intent', 'Allow one extra provider query from --intent (default).')
   .option('--no-expand-intent', 'Exclude task words from provider queries. Keep local ranking and the optional judge.')
   .option('--judge <mode>', 'Request the fm judge explicitly and warn if unavailable.')
   .option('--no-ai', 'Disable local model suggestions and judging. Intent expansion stays active.')
   .option('--no-enrich', 'Skip automatic phrases and tags. Intent expansion stays active.')
   .option('--readme-limit <count|all>', 'Review all eligible READMEs by default. Supply a count to limit review or 0 to skip it.',
-    value => value === 'all' ? value : Number(value))
+    budget)
+  .option('--verify-limit <count|all>', 'Cap candidates checked. By default continue until the shortlist fills or candidates run out.', budget)
   .option('-l, --limit <count>', `Return 1 to ${maxLimit} results.`, Number, defaultLimit)
   .option('-p, --prefer <identity>', 'Prefer a username or @scope. Repeat for more.', append, [])
   .option('--profile <file>', 'Read maintainers, scopes and aliases from a YAML file.')
   .option('--verified-only', 'Only return results verified by their provider.')
   .option('--offline', 'Use offline providers and cached npm data. Skip GitHub checks.')
-  .option('--json', 'Print results, warnings and exclusions as JSON.')
-  .exitOverride(error => process.exit(error.exitCode ? 2 : 0));
+  .option('--json', 'Print the complete report or an input error as JSON.');
 
 if (process.argv[2] === 'profile' && process.argv[3] === 'init') {
   const init = new Command(manifest.name + ' profile init')
@@ -123,13 +149,13 @@ if (process.argv[2] === 'profile' && process.argv[3] === 'init') {
     init.error(error instanceof Error ? error.message : 'Cannot create profile.', { exitCode: 2 });
   }
 } else {
-  cli.parse();
-  const { json, provider, profile = process.env.AGENT_PACKAGES_PROFILE, ...options } = cli.opts();
-  if (process.env.GITHUB_TOKEN) {
-    options.github = request.defaults({ headers: { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } });
-  }
-
   try {
+    cli.parse();
+    const { json, explicit, provider, profile = process.env.AGENT_PACKAGES_PROFILE, ...options } = cli.opts();
+    if (explicit) options.searchMode = 'explicit';
+    if (process.env.GITHUB_TOKEN) {
+      options.github = request.defaults({ headers: { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } });
+    }
     if (profile) {
       const { prefer, aliases } = await readProfile(profile);
       options.prefer.push(...prefer);
@@ -145,6 +171,13 @@ if (process.argv[2] === 'profile' && process.argv[3] === 'init') {
     else printReport(report);
     if (!report.results.length) process.exitCode = 1;
   } catch (error) {
-    cli.error(error instanceof Error ? error.message : 'Cannot load the selected provider.', { exitCode: 2 });
+    // Commander already printed help, version or the plain-text parse error.
+    const parsed = error instanceof CommanderError;
+    if (!parsed || error.exitCode) {
+      const message = error instanceof Error ? error.message : 'Cannot load the selected provider.';
+      if (jsonOutput) console.log(JSON.stringify({ complete: false, error: { code: 'INVALID_INPUT', message } }));
+      else if (!parsed) console.error(message);
+      process.exitCode = 2;
+    }
   }
 }

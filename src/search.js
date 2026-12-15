@@ -1,6 +1,6 @@
 /** @file Collect search results without sharing terms or caches between providers. */
 /** @import { LimitFunction } from 'p-limit' */
-/** @import { Candidate, InspectionCandidate, ProviderContext, SearchProvider } from '../index.js' */
+/** @import { Candidate, InspectionCandidate, ProviderContext, SearchProvider, SearchDiagnostic, SearchStats } from '../index.js' */
 /** @import { SearchPlan } from './queries.js' */
 
 import pLimit from 'p-limit';
@@ -13,6 +13,9 @@ import { maxLimit, popularTags, queryLimit } from './queries.js';
 
 /**
  * @typedef {object} ProviderSession
+ * @property {ProviderContext['warn']} warn - Public warning for an issue already in diagnostics.
+ * @property {SearchStats} stats
+ * @property {SearchDiagnostic[]} diagnostics
  * @property {SearchProvider} provider - Adapter responsible for these results.
  * @property {ProviderContext} context - State shared by that provider's hooks.
  * @property {LimitFunction} scheduleReadme - Separate queue for direct registry reads.
@@ -28,6 +31,8 @@ import { maxLimit, popularTags, queryLimit } from './queries.js';
 
 /**
  * @typedef {object} Collection
+ * @property {SearchStats} stats
+ * @property {SearchDiagnostic[]} diagnostics
  * @property {string[]} queries - Distinct public queries across providers.
  * @property {Page[]} lists - Ordered pages for rank fusion.
  * @property {Record<string, ProviderSession>} contexts - Sessions for the inspection step.
@@ -74,26 +79,41 @@ function candidate(record, provider, source) {
  * @param {number} [index] - Query position. Omit for an owner catalog.
  * @returns {Promise<Page>} Normalized hits or an empty page on failure.
  */
-async function read({ provider, context, schedule }, term, index) {
+async function read({ provider, context, schedule, diagnostics, stats, warn: notify }, term, index) {
   const catalog = index === undefined;
   const label = catalog ? 'Catalog for ' + term : 'Search ' + (index + 1);
   const source = catalog ? 'catalog' : provider.source ?? 'search';
   /** @type {Page} */
   const page = { source, term: catalog ? undefined : term, items: [] };
   const keyword = /^keywords:([^\s:]+)$/i.exec(term);
+  const target = { provider: provider.id, ...(catalog ? { owner: term } : { query: term }) };
+  if (catalog) stats.catalogs++;
+  else stats.searches++;
+  // A provider can report a partial page without rejecting the search.
+  /** @param {string} message */
+  function warn(message) {
+    diagnostics.push({ ...target, code: 'PROVIDER_WARNING', retryable: true });
+    notify(message);
+  }
   const records = await schedule(() => catalog
-    ? provider.catalog?.(term, { ...context })
-    : provider.search(keyword?.[1] ?? term, { ...context, keyword: !!keyword, limit: maxLimit })
+    ? provider.catalog?.(term, { ...context, warn })
+    : provider.search(keyword?.[1] ?? term, { ...context, warn, keyword: !!keyword, limit: maxLimit })
   ).catch(() => null);
 
   if (!Array.isArray(records)) {
-    context.warn(label + ' failed. Results may be incomplete.');
+    diagnostics.push({ ...target, code: catalog ? 'CATALOG_FAILED' : 'SEARCH_FAILED', retryable: true });
+    notify(label + ' failed. Results may be incomplete.');
     return page;
   }
+  let invalid = false;
   for (const record of catalog ? records : records.slice(0, maxLimit)) {
     const item = candidate(record, provider.id, source);
-    if (!item) context.warn(label + ' returned invalid records.');
+    if (!item) invalid = true;
     else if (!catalog || item.owners.includes(term)) page.items.push(item);
+  }
+  if (invalid) {
+    notify(label + ' returned invalid records.');
+    diagnostics.push({ ...target, code: 'INVALID_RECORD', retryable: false });
   }
   return page;
 }
@@ -110,7 +130,8 @@ async function read({ provider, context, schedule }, term, index) {
 async function searchProvider(session, { original, terms, prefer }, enrich, native) {
   const { provider, context } = session;
   if (context.offline && !provider.supportsOffline) {
-    context.warn('Skipped in offline mode.');
+    session.diagnostics.push({ code: 'PROVIDER_SKIPPED', provider: provider.id, retryable: false });
+    session.warn('Skipped in offline mode.');
     return [];
   }
   const [pages, catalogs] = await Promise.all([
@@ -141,6 +162,9 @@ export async function collect(providers, plan, { offline, enrich, warnings }) {
   if (!Array.isArray(providers) || !providers.length) throw new TypeError('Supply at least one search provider.');
   /** @type {Record<string, ProviderSession>} */
   const contexts = Object.create(null);
+  /** @type {SearchDiagnostic[]} */
+  const diagnostics = [];
+  const stats = { searches: 0, catalogs: 0, documentRequests: 0, candidates: 0, checked: 0, inspections: 0 };
   const schedule = pLimit(4);
   for (const provider of providers) {
     const id = provider?.id;
@@ -149,27 +173,36 @@ export async function collect(providers, plan, { offline, enrich, warnings }) {
         ['catalog', 'readme', 'inspect'].some(hook => provider[hook] !== undefined && typeof provider[hook] !== 'function')) {
       throw new TypeError('Each provider needs a unique lowercase id, search() and valid optional hooks.');
     }
+    /** @param {string} message - Public warning from this provider. */
+    function warn(message) {
+      warnings.add(id + ': ' + field(message, 400));
+    }
     const context = {
       offline,
       cache: new Map(),
       /**
-       * Prefix public warnings with their provider ID.
+       * Record partial work outside individual searches, including workspace and README lookups.
        * @param {string} message - Warning from the provider.
        * @returns {void}
        */
       warn(message) {
-        warnings.add(id + ': ' + field(message, 400));
+        const code = message === provider.rateLimitMessage ? 'RATE_LIMITED' : 'PROVIDER_WARNING';
+        if (!diagnostics.some(issue => issue.provider === id && issue.code === code && !issue.query && !issue.owner)) {
+          diagnostics.push({ code, provider: id, retryable: true });
+        }
+        warn(message);
       },
     };
     const scheduleReadme = provider.search === npmSearch ? pLimit(12) : schedule;
-    contexts[id] = { provider, context, schedule, scheduleReadme };
+    contexts[id] = { provider, context, schedule, scheduleReadme, diagnostics, stats, warn };
   }
   const native = enrich && !offline && plan.terms.length < queryLimit
     ? completions(plan.original) : Promise.resolve(new Map());
   const batches = await Promise.all(Object.values(contexts).map(async session => {
     if (session.provider.search !== npmSearch) return searchProvider(session, plan, enrich, native);
     const registries = await registryContexts(session.context).catch(() => {
-      session.context.warn('Could not load npm registry settings. Check your npm configuration.');
+      diagnostics.push({ code: 'REGISTRY_CONFIG', provider: session.provider.id, retryable: false });
+      session.warn('Could not load npm registry settings. Check your npm configuration.');
       return [];
     });
     const pages = await Promise.all(registries.map(context =>
@@ -194,5 +227,5 @@ export async function collect(providers, plan, { offline, enrich, warnings }) {
   if (releases.items.length) npm.unshift(releases);
   const lists = batches.flat();
   const queries = [...new Set([...plan.terms, ...lists.map(page => page.term).filter(term => term !== undefined)])];
-  return { queries, lists, contexts };
+  return { queries, lists, contexts, diagnostics, stats };
 }

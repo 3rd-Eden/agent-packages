@@ -75,20 +75,23 @@ async function load(sources, contexts) {
       const parts = passages(item.readme);
       if (parts.length) return parts;
     } catch {
-      contexts[item.provider].context.warn('Could not parse a README.');
+      contexts[item.provider].diagnostics.push({ code: 'README_FAILED', provider: item.provider, name: item.name, retryable: false });
+      contexts[item.provider].warn('Could not parse a README.');
     }
   }
   for (const item of sources) {
     const { provider, context, scheduleReadme } = contexts[item.provider];
     if (!provider.readme) continue;
     try {
+      contexts[item.provider].stats.documentRequests++;
       const text = await scheduleReadme(() =>
         provider.readme?.(item, { ...context, signal: AbortSignal.timeout(timeout) }));
       if (typeof text !== 'string' || !text.trim()) continue;
       const parts = passages(text);
       if (parts.length) return parts;
     } catch {
-      context.warn('Some READMEs could not be read. Ranking may be incomplete.');
+      contexts[item.provider].diagnostics.push({ code: 'README_FAILED', provider: item.provider, name: item.name, retryable: true });
+      contexts[item.provider].warn('Some READMEs could not be read. Ranking may be incomplete.');
     }
   }
   return [];
